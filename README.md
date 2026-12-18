@@ -2,7 +2,7 @@
 
 A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly from the cockpit, track bandits on the radar and shoot them down with your wing guns, wave after wave.
 
-**Play:** https://kjregan120.github.io/blue-horizon/
+**Play:** coming to [zerosparse.com](https://zerosparse.com).
 
 ## Controls
 

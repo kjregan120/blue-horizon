@@ -2,7 +2,7 @@
 
 **Name:** *Blue Horizon*. Original name, art, music and characters only: no film or game branding.
 **Inspiration:** the gameplay loop of classic late-1980s console carrier-jet shooters (cockpit view, waves, refueling, carrier landings).
-**Stack:** HTML + CSS + JavaScript, Three.js, Vite build, mobile-first (landscape), deploy via GitHub Pages / ZeroSparse ingest.
+**Stack:** HTML + CSS + JavaScript, Three.js, Vite build, mobile-first (landscape), hosted only on zerosparse.com (owner ingests the repo).
 **License:** all code and assets original, MIT.
 
 ---
@@ -59,7 +59,7 @@ Each milestone ends in something playable and gets tested **on a real phone** be
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Scaffold | Vite + Three.js project, GitHub repo, Actions → Pages deploy, blank scene running on a phone |
+| M0 | Scaffold | Vite + Three.js project, GitHub repo, blank scene running on a phone |
 | M1 | Flight feel | Ocean, sky, cockpit camera, joystick flying; feels good at 60 fps on a phone |
 | M2 | HUD | Horizon ladder, crosshair, speed/altitude/fuel, radar dots, missile count |
 | M3 | Guns + one enemy type | Enemies spawn, fly attack runs, can be shot down; explosions and score |
@@ -82,7 +82,7 @@ Each milestone ends in something playable and gets tested **on a real phone** be
 
 1. Name: **Blue Horizon**.
 2. Steering: directional control by default: floating joystick on phones, WASD on keyboard. Tilt is optional, later.
-3. Own repo (`kjregan120/blue-horizon`) + GitHub Pages; the owner ingests it into ZeroSparse.
+3. Own repo (`kjregan120/blue-horizon`); the owner ingests it into ZeroSparse. No GitHub Pages: games are hosted only on zerosparse.com (Pages taken down 2026-12-18).
 
 ## 7. Progress
 
