@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1d33" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Blue Horizon</title>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <canvas id="hud"></canvas>
+
+  <div id="touch" hidden>
+    <div id="stick-zone"></div>
+    <div id="stick-base"><div id="stick-knob"></div></div>
+    <button id="btn-fire" class="tbtn" aria-label="Fire guns">GUN</button>
+    <button id="btn-boost" class="tbtn small" aria-label="Boost">BOOST</button>
+  </div>
+
+  <div id="title" class="overlay">
+    <h1>BLUE HORIZON</h1>
+    <p class="tag">Carrier jet combat</p>
+    <p class="start">TAP TO FLY</p>
+    <p class="help desktop">W / S pitch &nbsp;·&nbsp; A / D bank &nbsp;·&nbsp; Space guns &nbsp;·&nbsp; Shift boost</p>
+    <p class="help mobile">Left thumb: fly &nbsp;·&nbsp; Right thumb: guns &amp; boost</p>
+  </div>
+
+  <div id="pause" class="overlay" hidden>
+    <h2>PAUSED</h2>
+    <p class="start">TAP TO RESUME</p>
+  </div>
+
+  <div id="rotate" class="overlay">
+    <div class="phone"></div>
+    <p>Turn your phone sideways to fly</p>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

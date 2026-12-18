@@ -1,0 +1,162 @@
+import * as THREE from 'three';
+import type { Input } from './input';
+
+export const MIN_ALT = 45;
+const CEILING = 3200;
+const MAX_ROLL = 1.15; // ~66 degrees
+const MAX_PITCH = 1.2;
+const CRUISE = 210; // m/s
+const BOOST = 330;
+
+/**
+ * Arcade flight: the stick banks and pitches the jet, bank turns it, and it levels
+ * itself gently when you let go. It never flips upside down, which keeps touch play easy.
+ */
+export class Player {
+  pos = new THREE.Vector3(0, 650, 0);
+  heading = 0;
+  pitch = 0;
+  roll = 0;
+  speed = CRUISE;
+  boosting = false;
+  lowAlt = false;
+  quat = new THREE.Quaternion();
+  fwd = new THREE.Vector3(0, 0, -1);
+  right = new THREE.Vector3(1, 0, 0);
+  up = new THREE.Vector3(0, 1, 0);
+  private euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  reset() {
+    this.pos.set(0, 650, 0);
+    this.heading = this.pitch = this.roll = 0;
+    this.speed = CRUISE;
+  }
+
+  update(dt: number, input: Pick<Input, 'x' | 'y' | 'boost'>) {
+    const targetRoll = -input.x * MAX_ROLL;
+    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 3.5);
+
+    if (input.y !== 0) this.pitch += input.y * 0.95 * dt;
+    else this.pitch -= this.pitch * Math.min(1, dt * 0.5);
+
+    // Terrain and ceiling assists.
+    this.lowAlt = this.pos.y < MIN_ALT + 120 && this.pitch < 0;
+    if (this.pos.y < MIN_ALT + 40) this.pitch = Math.max(this.pitch, (MIN_ALT + 40 - this.pos.y) * 0.01);
+    if (this.pos.y > CEILING) this.pitch = Math.min(this.pitch, -0.05);
+    this.pitch = THREE.MathUtils.clamp(this.pitch, -MAX_PITCH, MAX_PITCH);
+
+    // Bank to turn; turning is a little tighter when slow.
+    const turnK = 0.8 * (CRUISE / Math.max(this.speed, 150)) ** 0.5;
+    this.heading += Math.sin(this.roll) * turnK * dt;
+
+    this.boosting = input.boost;
+    const target = (input.boost ? BOOST : CRUISE) - this.pitch * 40;
+    this.speed += (target - this.speed) * Math.min(1, dt * 0.9);
+
+    this.euler.set(this.pitch, this.heading, this.roll);
+    this.quat.setFromEuler(this.euler);
+    this.fwd.set(0, 0, -1).applyQuaternion(this.quat);
+    this.right.set(1, 0, 0).applyQuaternion(this.quat);
+    this.up.set(0, 1, 0).applyQuaternion(this.quat);
+    this.pos.addScaledVector(this.fwd, this.speed * dt);
+    if (this.pos.y < MIN_ALT) this.pos.y = MIN_ALT;
+  }
+
+  /** Compass heading in degrees, 0 = start direction, increasing to the right. */
+  get compass() {
+    return (((-this.heading * 180) / Math.PI) % 360 + 360) % 360;
+  }
+}
+
+/** Low-poly jet, nose along -Z, about 15 m long. Built in code: no model files. */
+export function makeJetGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const add = (g: THREE.BufferGeometry, color: THREE.ColorRepresentation) => {
+    const c = new THREE.Color(color);
+    const n = g.getAttribute('position').count;
+    const cols = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) cols.set([c.r, c.g, c.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    parts.push(g.index ? g.toNonIndexed() : g);
+  };
+
+  const body = new THREE.CylinderGeometry(0.9, 1.1, 11, 8);
+  body.rotateX(Math.PI / 2);
+  add(body, '#8f9aa6');
+
+  const nose = new THREE.ConeGeometry(0.9, 4, 8);
+  nose.rotateX(-Math.PI / 2);
+  nose.translate(0, 0, -7.5);
+  add(nose, '#6e7782');
+
+  const canopy = new THREE.SphereGeometry(0.75, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  canopy.scale(1, 0.8, 2.4);
+  canopy.translate(0, 0.6, -3.2);
+  add(canopy, '#1d2a38');
+
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, -2.5);
+  wingShape.lineTo(6.2, 2.4);
+  wingShape.lineTo(6.2, 3.6);
+  wingShape.lineTo(0, 3.8);
+  const wing = new THREE.ExtrudeGeometry(wingShape, { depth: 0.22, bevelEnabled: false });
+  wing.rotateX(Math.PI / 2);
+  const wingL = wing.clone();
+  wingL.scale(-1, 1, 1);
+  wing.translate(0.6, 0, 0);
+  wingL.translate(-0.6, 0, 0);
+  add(wing, '#a3adb8');
+  add(wingL, '#a3adb8');
+
+  const tailShape = new THREE.Shape();
+  tailShape.moveTo(0, 0);
+  tailShape.lineTo(2.6, 1.4);
+  tailShape.lineTo(2.6, 2.3);
+  tailShape.lineTo(0, 2.4);
+  const tail = new THREE.ExtrudeGeometry(tailShape, { depth: 0.18, bevelEnabled: false });
+  tail.rotateX(Math.PI / 2);
+  const tailL = tail.clone();
+  tailL.scale(-1, 1, 1);
+  tail.translate(0.5, 0, 3.0);
+  tailL.translate(-0.5, 0, 3.0);
+  add(tail, '#a3adb8');
+  add(tailL, '#a3adb8');
+
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0, 0);
+  finShape.lineTo(2.8, 3.2);
+  finShape.lineTo(3.9, 3.2);
+  finShape.lineTo(3.4, 0);
+  const fin = new THREE.ExtrudeGeometry(finShape, { depth: 0.18, bevelEnabled: false });
+  fin.rotateY(-Math.PI / 2);
+  fin.translate(0.09, 0.6, 2.0);
+  add(fin, '#b3403a');
+
+  const nozzle = new THREE.CylinderGeometry(0.85, 0.7, 1.2, 8, 1, true);
+  nozzle.rotateX(Math.PI / 2);
+  nozzle.translate(0, 0, 6.0);
+  add(nozzle, '#22262b');
+
+  const merged = mergeNonIndexed(parts);
+  merged.computeVertexNormals();
+  return merged;
+}
+
+function mergeNonIndexed(geos: THREE.BufferGeometry[]) {
+  let total = 0;
+  for (const g of geos) total += g.getAttribute('position').count;
+  const pos = new Float32Array(total * 3);
+  const col = new Float32Array(total * 3);
+  let o = 0;
+  for (const g of geos) {
+    const p = g.getAttribute('position').array as Float32Array;
+    const c = g.getAttribute('color').array as Float32Array;
+    pos.set(p, o * 3);
+    col.set(c, o * 3);
+    o += g.getAttribute('position').count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return out;
+}

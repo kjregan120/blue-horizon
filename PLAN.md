@@ -1,0 +1,97 @@
+# Blue Horizon — Build Plan
+
+**Name:** *Blue Horizon*. Original name, art, music and characters only: no film or game branding.
+**Inspiration:** the gameplay loop of classic late-1980s console carrier-jet shooters (cockpit view, waves, refueling, carrier landings).
+**Stack:** HTML + CSS + JavaScript, Three.js, Vite build, mobile-first (landscape), deploy via GitHub Pages / ZeroSparse ingest.
+**License:** all code and assets original, MIT.
+
+---
+
+## 1. Gameplay loop (mechanics only)
+
+| Classic mechanic | Our version |
+|---|---|
+| First-person cockpit view, crosshair, horizon tilts as you bank | Same: 3D cockpit camera, HUD crosshair, real roll/pitch |
+| Pre-mission weapon pick (3 missile types, trade-off range vs. count) | Loadout screen: 3 original missile types (e.g. short/agile, medium, long/slow), different counts |
+| Guns (unlimited) + limited missiles | Same |
+| Enemy fighters attack in waves; enemy missiles must be dodged by banking | Same, plus missile-warning tone and on-screen arrow; flares as an optional assist |
+| Fuel gauge drains; mid-air refueling between legs | Refueling mini-game: line up with the tanker drogue, hold steady for a few seconds |
+| Mission ends with a big target (carrier, sub, base, etc.) | Boss target per mission (destroyer, coastal battery, airbase, mothership-style command jet) |
+| Carrier landing with speed/altitude readouts; crash = lose a life | Landing approach: hold glide slope, speed and lineup; grade A–F with bonus points |
+| 4 missions, lives, score | 4 missions, 3 lives, score + local high score |
+
+## 2. Technical design
+
+**Engine layout (`src/`):**
+- `main.js`: boot, renderer, resize, game-state machine (`title → loadout → flight → refuel → boss → landing → results`).
+- `core/loop.js`: fixed-timestep update (60 Hz) with interpolated render.
+- `core/input.js`: unified input: touch joystick, tilt (optional), keyboard/gamepad for desktop testing.
+- `flight/player.js`: arcade flight model (pitch/roll rates, auto-level, throttle, speed affects turn rate). Not a simulator.
+- `flight/camera.js`: cockpit camera with roll, light shake on hits/afterburner.
+- `combat/weapons.js`, `combat/missiles.js`: gun tracers (pooled), missile lock cone + lock timer, homing with turn-rate limit.
+- `combat/enemies.js`: enemy AI states (approach, attack run, break off, flee), formation spawner per wave.
+- `world/ocean.js`, `world/sky.js`: shader-based ocean (cheap vertex waves), gradient sky, fog, sun; a cloud layer with billboards.
+- `world/props.js`: carrier, tanker, boss targets (low-poly).
+- `hud/hud.js`: HUD as an HTML/CSS overlay (crisp text, cheap) plus canvas pieces for the horizon ladder and radar.
+- `audio/audio.js`: Web Audio: engine hum (pitch follows throttle), guns, lock tone, warning, explosions. Original sounds (synthesized or self-made).
+- `missions/*.js`: data-driven mission definitions (waves, boss, tanker position, weather/time of day).
+
+**Assets:** low-poly models built in code or authored in Blender → glTF (Draco-compressed). Budget: **under 5 MB total**, so it stays well under the ZeroSparse Vite size limit (Kinema failed at 31.7 MB). No `.hdr` or LUT files; use procedural sky and lighting instead.
+
+**Mobile performance targets:**
+- 60 fps on a mid-range phone; cap the pixel ratio at 1.5–2.
+- At most ~40 draw calls; instanced meshes for enemies, tracers and particles; object pools (no per-frame allocation).
+- Quality toggle (low/high) that switches ocean detail, shadows (off on low) and particle counts.
+- Pause automatically on `visibilitychange`.
+
+## 3. Mobile controls
+
+- **Left side:** floating virtual joystick (appears where the thumb lands); X = roll, Y = pitch, with an "invert pitch" option.
+- **Right side:** large **GUN** button (hold), **MISSILE** button (tap; glows when locked), small **FLARE** button.
+- **Throttle:** vertical slider on the right edge, or auto-throttle with a boost button. Playtest both.
+- **Tilt steering (optional):** DeviceOrientation with a calibration button; on iOS, ask for permission from the title screen.
+- Landscape lock prompt, Fullscreen API where supported, `env(safe-area-inset-*)` padding, `touch-action: none`, no double-tap zoom.
+- Desktop fallback: WASD/arrows + Space/Shift; gamepad via the Gamepad API.
+
+## 4. Milestones
+
+Each milestone ends in something playable and gets tested **on a real phone** before moving on.
+
+| # | Milestone | Done when |
+|---|---|---|
+| M0 | Scaffold | Vite + Three.js project, GitHub repo, Actions → Pages deploy, blank scene running on a phone |
+| M1 | Flight feel | Ocean, sky, cockpit camera, joystick flying; feels good at 60 fps on a phone |
+| M2 | HUD | Horizon ladder, crosshair, speed/altitude/fuel, radar dots, missile count |
+| M3 | Guns + one enemy type | Enemies spawn, fly attack runs, can be shot down; explosions and score |
+| M4 | Missiles + threat | Lock-on, homing missiles, enemy missiles + warning + dodge/flares, damage and lives |
+| M5 | Mission 1 end-to-end | Loadout → waves → refuel → boss → carrier landing → results screen |
+| M6 | Audio + juice | All sounds, screen shake, contrails, hit flashes, title screen |
+| M7 | Missions 2–4 | New enemy types, bosses, time-of-day/weather variety, rising difficulty |
+| M8 | Polish + ship | Settings (quality, invert, tilt, volume), high scores, ZeroSparse ingest, README with play link |
+
+**Rough size:** M0–M3 is a short first push and already fun to play; the full M0–M8 is about the size of Iron Dragon.
+
+## 5. Risks and decisions
+
+- **Touch flight feel** is the biggest risk. Prototype both joystick and tilt in M1 and pick by playtesting.
+- **Carrier landing difficulty:** keep it forgiving (wide glide-slope window and a visual guide line); offer auto-land on easy.
+- **iOS Safari quirks:** audio unlock on first tap, no Fullscreen API on iPhone (use a "standalone" PWA manifest instead), tilt permission.
+- **IP:** original name, jets that resemble no specific real or film aircraft livery, original HUD styling and music. Generic real-world-style jets are fine as long as there's no film branding.
+
+## 6. Decisions (2026-12-17)
+
+1. Name: **Blue Horizon**.
+2. Steering: directional control by default: floating joystick on phones, WASD on keyboard. Tilt is optional, later.
+3. Own repo (`kjregan120/blue-horizon`) + GitHub Pages; the owner ingests it into ZeroSparse.
+
+## 7. Progress
+
+- [x] M0 Scaffold
+- [x] M1 Flight feel (needs a real-phone check)
+- [x] M2 HUD
+- [x] M3 Guns + one enemy type
+- [ ] M4 Missiles + threat
+- [ ] M5 Mission 1 end-to-end
+- [ ] M6 Audio + juice (basic engine/gun/explosion sounds already in)
+- [ ] M7 Missions 2–4
+- [ ] M8 Polish + ship
