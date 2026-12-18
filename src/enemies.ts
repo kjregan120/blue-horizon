@@ -18,6 +18,7 @@ export class Enemy {
   flash = 0;
   jink = new THREE.Vector3();
   turnRate = 0.7;
+  fireCooldown = 5;
 
   constructor(geo: THREE.BufferGeometry, mat: THREE.MeshStandardMaterial) {
     this.mesh = new THREE.Mesh(geo, mat.clone());
@@ -27,6 +28,7 @@ export class Enemy {
 
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
+const tmpC = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
 const basis = new THREE.Matrix4();
 const bx = new THREE.Vector3();
@@ -81,13 +83,18 @@ export class Enemies {
       e.timer = 0;
       e.bank = 0;
       e.flash = 0;
+      e.fireCooldown = 4 + Math.random() * 5;
       e.alive = true;
       e.mesh.visible = true;
       spawned++;
     }
   }
 
-  update(dt: number, player: Player) {
+  /**
+   * `tryFire` is asked when a bandit has the player in its sights; it returns
+   * true if a missile actually left the rail.
+   */
+  update(dt: number, player: Player, wave: number, tryFire: (e: Enemy) => boolean) {
     for (const e of this.list) {
       if (!e.alive) continue;
       const toP = tmpA.subVectors(player.pos, e.pos);
@@ -97,6 +104,11 @@ export class Enemies {
       const desired = tmpB;
       if (e.state === 'attack') {
         desired.copy(player.pos).addScaledVector(player.fwd, player.speed * 0.8).sub(e.pos).normalize();
+        e.fireCooldown -= dt;
+        if (e.fireCooldown <= 0 && dist > 700 && dist < 2600 && e.dir.dot(tmpC.copy(toP).divideScalar(dist)) > 0.94) {
+          if (tryFire(e)) e.fireCooldown = Math.max(4, 10 - wave * 0.6) + Math.random() * 4;
+          else e.fireCooldown = 1;
+        }
         if (dist < 380) {
           e.state = 'extend';
           e.timer = 2.5 + Math.random() * 2;

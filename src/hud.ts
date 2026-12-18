@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Player } from './player';
 import type { Enemy } from './enemies';
+import { LockOn, type Missile } from './missiles';
 
 const GREEN = 'rgba(130,255,170,0.92)';
 const GREEN_DIM = 'rgba(130,255,170,0.45)';
@@ -18,6 +19,15 @@ export interface HudState {
   messageAlpha: number;
   firing: boolean;
   hitMarker: number;
+  lockTarget: Enemy | null;
+  lockProgress: number;
+  locked: boolean;
+  threats: Missile[];
+  armor: number; // 0..100
+  lives: number;
+  missiles: number;
+  flares: number;
+  damageFlash: number;
 }
 
 /** Head-up display drawn on a 2D canvas over the 3D view. */
@@ -42,6 +52,24 @@ export class Hud {
     this.ctx.clearRect(0, 0, this.w, this.h);
   }
 
+  /** Just a centered message, for when the instruments are gone (shot down). */
+  drawMessage(text: string, alpha: number) {
+    const { ctx, w, h } = this;
+    ctx.clearRect(0, 0, w, h);
+    if (alpha <= 0 || !text) return;
+    const u = Math.min(w, h) / 400;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.fillStyle = '#ffe2d8';
+    ctx.shadowColor = 'rgba(60,0,0,0.8)';
+    ctx.shadowBlur = 8;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold ${Math.round(26 * u)}px ui-monospace, monospace`;
+    ctx.fillText(text, w / 2, h / 2 - 40 * u);
+    ctx.restore();
+  }
+
   draw(s: HudState) {
     const { ctx, w, h } = this;
     const p = s.player;
@@ -51,6 +79,13 @@ export class Hud {
     const f = (h / 2) / Math.tan(THREE.MathUtils.degToRad(s.camera.fov / 2));
 
     ctx.clearRect(0, 0, w, h);
+    if (s.damageFlash > 0) {
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.7);
+      g.addColorStop(0, 'rgba(255,0,0,0)');
+      g.addColorStop(1, `rgba(200,0,0,${Math.min(0.6, s.damageFlash)})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    }
     ctx.lineWidth = Math.max(1.5, u * 1.2);
     ctx.strokeStyle = GREEN;
     ctx.fillStyle = GREEN;
@@ -199,7 +234,8 @@ export class Hud {
         }
         const ang = Math.atan2(dy * h, dx * w);
         const rx = w / 2 - 34 * u;
-        const ry = h / 2 - 34 * u;
+        // Keep clear of the status panel along the bottom edge.
+        const ry = Math.sin(ang) > 0 ? h / 2 - 62 * u : h / 2 - 34 * u;
         const t = Math.min(rx / Math.abs(Math.cos(ang) || 1e-6), ry / Math.abs(Math.sin(ang) || 1e-6));
         const px = cx + Math.cos(ang) * t;
         const py = cy + Math.sin(ang) * t;
@@ -276,7 +312,107 @@ export class Hud {
     for (const e of s.enemies) if (e.alive) bandits++;
     ctx.fillText(`WAVE ${s.wave}  ·  BANDITS ${bandits}`, tx, 36 * u + safeTop());
 
+    // ---- lock-on diamond ----
+    if (s.lockTarget) {
+      v.copy(s.lockTarget.pos).project(cam);
+      const x = (v.x * 0.5 + 0.5) * w;
+      const y = (-v.y * 0.5 + 0.5) * h;
+      const r = s.locked ? 20 * u : (20 + (1 - s.lockProgress) * 40) * u;
+      ctx.save();
+      ctx.strokeStyle = s.locked ? RED : 'rgba(255,220,120,0.95)';
+      ctx.lineWidth = Math.max(2, u * 1.8);
+      ctx.beginPath();
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x + r, y);
+      ctx.lineTo(x, y + r);
+      ctx.lineTo(x - r, y);
+      ctx.closePath();
+      ctx.stroke();
+      if (s.locked) {
+        ctx.fillStyle = RED;
+        ctx.font = `bold ${Math.round(10 * u)}px ui-monospace, monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillText('LOCK', x, y + r + 10 * u);
+      }
+      ctx.restore();
+    }
+    // Lock circle: where a bandit must sit to start a lock.
+    ctx.save();
+    ctx.strokeStyle = GREEN_DIM;
+    ctx.setLineDash([3 * u, 5 * u]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.tan(LockOn.CONE) * f, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // ---- inbound missiles ----
+    for (const m of s.threats) {
+      rel.subVectors(m.pos, cam.position);
+      const inFront = rel.dot(p.fwd) > 0;
+      v.copy(m.pos).project(cam);
+      const x = (v.x * 0.5 + 0.5) * w;
+      const y = (-v.y * 0.5 + 0.5) * h;
+      ctx.save();
+      ctx.strokeStyle = RED;
+      ctx.fillStyle = RED;
+      if (inFront && x > 0 && x < w && y > 0 && y < h) {
+        ctx.beginPath();
+        ctx.arc(x, y, 12 * u, 0, Math.PI * 2);
+        ctx.moveTo(x - 6 * u, y - 6 * u);
+        ctx.lineTo(x + 6 * u, y + 6 * u);
+        ctx.moveTo(x + 6 * u, y - 6 * u);
+        ctx.lineTo(x - 6 * u, y + 6 * u);
+        ctx.stroke();
+      } else {
+        let dx = v.x;
+        let dy = -v.y;
+        if (!inFront) {
+          dx = -dx;
+          dy = -dy;
+        }
+        const ang = Math.atan2(dy * h, dx * w);
+        const ring = 70 * u;
+        ctx.translate(cx + Math.cos(ang) * ring, cy + Math.sin(ang) * ring);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(16 * u, 0);
+        ctx.lineTo(-4 * u, -10 * u);
+        ctx.lineTo(-4 * u, 10 * u);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // ---- status panel (bottom-center, between the thumbs) ----
+    {
+      const py = h - 22 * u;
+      const barW = 90 * u;
+      const barH = 7 * u;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = `${Math.round(8 * u)}px ui-monospace, monospace`;
+      ctx.fillStyle = GREEN;
+      ctx.fillText(`MSL ${s.missiles}   FLR ${s.flares}   ${'▲'.repeat(Math.max(0, s.lives))}`, cx, py - 13 * u);
+      ctx.strokeStyle = GREEN_DIM;
+      ctx.strokeRect(cx - barW / 2, py - barH / 2, barW, barH);
+      const a = Math.max(0, s.armor) / 100;
+      ctx.fillStyle = a > 0.5 ? GREEN : a > 0.25 ? 'rgba(255,210,90,0.95)' : RED;
+      ctx.fillRect(cx - barW / 2 + 1, py - barH / 2 + 1, (barW - 2) * a, barH - 2);
+      ctx.restore();
+    }
+
     // ---- warnings and messages ----
+    if (s.threats.length) {
+      const close = s.threats.some((m) => m.inWindow);
+      const blink = Math.floor(performance.now() / (close ? 90 : 180)) % 2 === 0;
+      if (blink || close) {
+        ctx.fillStyle = close ? (blink ? '#ffffff' : RED) : RED;
+        ctx.textAlign = 'center';
+        ctx.font = `bold ${Math.round((close ? 22 : 16) * u)}px ui-monospace, monospace`;
+        ctx.fillText(close ? '◀ BREAK ▶' : 'MISSILE', cx, cy + 82 * u);
+      }
+    }
     ctx.textAlign = 'center';
     if (p.lowAlt && Math.floor(performance.now() / 250) % 2 === 0) {
       ctx.fillStyle = RED;

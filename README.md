@@ -10,12 +10,20 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 |---|---|---|
 | Pitch / bank | Left thumb: floating joystick | W / S, A / D (or arrows) |
 | Guns | Right thumb: **GUN** (hold) | Space |
+| Missile | **MSL** (tap; glows when locked) | F |
+| Flares | **FLARE** (tap) | R |
 | Boost | **BOOST** (hold) | Shift |
 | Pause | Leave the app | Esc / P |
 
+## How to fight
+
+- **Lock on:** keep a bandit inside the dashed circle until the diamond closes and turns red (**LOCK**), then fire a missile. Unlocked missiles fly straight.
+- **Enemy missiles:** **MISSILE** means one is tracking you. When **◀ BREAK ▶** flashes, bank hard and pull: start the turn then, not before, and it flies past. Or drop flares, which fool most missiles.
+- **Armor and lives:** the bar at the bottom is your armor. Lose it and you lose a jet; you have three. Clearing a wave rearms you and repairs some damage.
+
 ## Status
 
-Early build: flight, HUD (pitch ladder, heading tape, radar, target boxes), guns, bandit waves and explosions. Coming next: missiles and lock-on, enemy fire, mid-air refueling, boss targets and carrier landings. See [PLAN.md](PLAN.md).
+Playable: flight, HUD, guns, lock-on missiles, enemy missiles with break-turn dodging and flares, armor, lives, waves and game over. Coming next: a full mission (missile loadout, mid-air refueling, a boss target, carrier landing). See [PLAN.md](PLAN.md).
 
 ## Develop
 

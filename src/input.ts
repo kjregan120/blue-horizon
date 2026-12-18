@@ -1,7 +1,7 @@
 /**
  * Unified input. `x` = bank (-1 left .. 1 right), `y` = pitch (-1 nose down .. 1 nose up).
  * Phones: floating joystick on the left half, GUN / BOOST buttons on the right.
- * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, Shift boost.
+ * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost.
  */
 export class Input {
   x = 0;
@@ -9,6 +9,9 @@ export class Input {
   fire = false;
   boost = false;
   invertPitch = false;
+  /** One-shot presses, cleared by `take*()`. */
+  private missileQueued = false;
+  private flareQueued = false;
 
   private keys = new Set<string>();
   private kx = 0;
@@ -29,6 +32,8 @@ export class Input {
   constructor() {
     addEventListener('keydown', (e) => {
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      if (!e.repeat && (e.code === 'KeyF' || e.code === 'KeyL')) this.missileQueued = true;
+      if (!e.repeat && (e.code === 'KeyR' || e.code === 'Semicolon')) this.flareQueued = true;
       this.keys.add(e.code);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -44,6 +49,8 @@ export class Input {
 
     this.holdButton('btn-fire', (v) => (this.fireTouch = v));
     this.holdButton('btn-boost', (v) => (this.boostTouch = v));
+    this.holdButton('btn-missile', (v) => { if (v) this.missileQueued = true; });
+    this.holdButton('btn-flare', (v) => { if (v) this.flareQueued = true; });
     addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
@@ -111,12 +118,24 @@ export class Input {
     el.addEventListener('lostpointercapture', off);
   }
 
+  takeMissile() {
+    const v = this.missileQueued;
+    this.missileQueued = false;
+    return v;
+  }
+
+  takeFlare() {
+    const v = this.flareQueued;
+    this.flareQueued = false;
+    return v;
+  }
+
   update(dt: number) {
     const k = this.keys;
     const tx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
     const ty = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
     // Ramp keys so the keyboard feels analog.
-    const ramp = Math.min(1, dt * 5);
+    const ramp = Math.min(1, dt * 10);
     this.kx += (tx - this.kx) * ramp;
     this.ky += (ty - this.ky) * ramp;
 

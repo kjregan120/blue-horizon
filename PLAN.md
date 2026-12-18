@@ -90,7 +90,7 @@ Each milestone ends in something playable and gets tested **on a real phone** be
 - [x] M1 Flight feel (needs a real-phone check)
 - [x] M2 HUD
 - [x] M3 Guns + one enemy type
-- [ ] M4 Missiles + threat
+- [x] M4 Missiles + threat: lock-on (0.75 s in an 11° circle), homing missiles, enemy missiles with a BREAK window (hard break started 650–90 m out shakes them), flares (85% decoy), armor 100 / missile hit 40, 3 lives, respawn shield, game over
 - [ ] M5 Mission 1 end-to-end
 - [ ] M6 Audio + juice (basic engine/gun/explosion sounds already in)
 - [ ] M7 Missions 2–4

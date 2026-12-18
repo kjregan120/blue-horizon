@@ -20,6 +20,8 @@ export class Player {
   speed = CRUISE;
   boosting = false;
   lowAlt = false;
+  pulling = false;
+  breaking = false;
   quat = new THREE.Quaternion();
   fwd = new THREE.Vector3(0, 0, -1);
   right = new THREE.Vector3(1, 0, 0);
@@ -34,9 +36,13 @@ export class Player {
 
   update(dt: number, input: Pick<Input, 'x' | 'y' | 'boost'>) {
     const targetRoll = -input.x * MAX_ROLL;
-    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 3.5);
+    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 4.5);
 
-    if (input.y !== 0) this.pitch += input.y * 0.95 * dt;
+    // Pulling back while banked mostly tightens the turn instead of climbing.
+    const bankAmt = Math.abs(Math.sin(this.roll));
+    const pull = Math.max(0, input.y) * bankAmt;
+    if (input.y > 0) this.pitch += input.y * 0.95 * (1 - 0.75 * bankAmt) * dt;
+    else if (input.y < 0) this.pitch += input.y * 0.95 * dt;
     else this.pitch -= this.pitch * Math.min(1, dt * 0.5);
 
     // Terrain and ceiling assists.
@@ -47,10 +53,13 @@ export class Player {
 
     // Bank to turn; turning is a little tighter when slow.
     const turnK = 0.8 * (CRUISE / Math.max(this.speed, 150)) ** 0.5;
-    this.heading += Math.sin(this.roll) * turnK * dt;
+    this.heading += Math.sin(this.roll) * (turnK + pull * 0.75) * dt;
+    this.pulling = pull > 0.4;
+    // A "hard break": banked well over and pulling, or a full-stick pull.
+    this.breaking = (bankAmt > 0.4 && input.y > 0.25) || input.y > 0.8;
 
     this.boosting = input.boost;
-    const target = (input.boost ? BOOST : CRUISE) - this.pitch * 40;
+    const target = (input.boost ? BOOST : CRUISE) - this.pitch * 40 - pull * 35;
     this.speed += (target - this.speed) * Math.min(1, dt * 0.9);
 
     this.euler.set(this.pitch, this.heading, this.roll);

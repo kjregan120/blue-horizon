@@ -160,7 +160,7 @@ export class World {
             vec2 c = vec2(sin(vSeed * 40.0 + fi * 2.1) * 0.22, cos(vSeed * 23.0 + fi * 1.7) * 0.08);
             a = max(a, 1.0 - smoothstep(0.08, 0.28 + 0.04 * fi, length(p - c)));
           }
-          a *= smoothstep(0.5, 0.25, length(p));
+          a *= 1.0 - smoothstep(0.25, 0.5, length(p));
           vec3 col = mix(vec3(0.72, 0.78, 0.86), vec3(1.0), smoothstep(0.2, 0.75, vUv.y));
           gl_FragColor = vec4(col, a * vAlpha * 0.9);
           if (gl_FragColor.a < 0.01) discard;

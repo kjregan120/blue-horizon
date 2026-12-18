@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-function radialTexture(stops: [number, string][]) {
+export function radialTexture(stops: [number, string][]) {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d')!;
@@ -27,6 +27,7 @@ interface Puff {
 export class Effects {
   private fire: Puff[] = [];
   private smoke: Puff[] = [];
+  private trails: Trails;
 
   constructor(scene: THREE.Scene) {
     const fireTex = radialTexture([[0, 'rgba(255,255,220,1)'], [0.25, 'rgba(255,190,80,0.95)'], [0.6, 'rgba(230,80,20,0.5)'], [1, 'rgba(120,20,0,0)']]);
@@ -46,6 +47,12 @@ export class Effects {
     };
     make(this.fire, 48, fireTex, true);
     make(this.smoke, 32, smokeTex, false);
+    this.trails = new Trails(scene, 1400);
+  }
+
+  /** One puff of missile or flare smoke. */
+  trail(pos: THREE.Vector3, big = false) {
+    this.trails.emit(pos, big ? 2.4 : 1.8, big ? 6 : 3.5, big ? 26 : 15);
   }
 
   private emit(list: Puff[], pos: THREE.Vector3, vel: THREE.Vector3, life: number, s0: number, s1: number, alpha: number) {
@@ -74,11 +81,16 @@ export class Effects {
     }
   }
 
+  setViewport(heightPx: number, fovDeg: number) {
+    this.trails.setViewport(heightPx, fovDeg);
+  }
+
   spark(pos: THREE.Vector3) {
     this.emit(this.fire, pos, new THREE.Vector3(), 0.18, 6, 14, 0.9);
   }
 
   update(dt: number) {
+    this.trails.update(dt);
     for (const list of [this.fire, this.smoke]) {
       for (const p of list) {
         if (p.age >= p.life) continue;
@@ -95,5 +107,85 @@ export class Effects {
         p.sprite.material.opacity = p.alpha * (1 - t);
       }
     }
+  }
+}
+
+/** Smoke trails: every puff is a point in one buffer, so all trails cost one draw call. */
+class Trails {
+  private geo = new THREE.BufferGeometry();
+  private pos: Float32Array;
+  private data: Float32Array; // age, life, size0, size1
+  private next = 0;
+
+  constructor(scene: THREE.Scene, private max: number) {
+    this.pos = new Float32Array(max * 3);
+    this.data = new Float32Array(max * 4);
+    for (let i = 0; i < max; i++) {
+      this.data[i * 4] = 1; // age
+      this.data[i * 4 + 1] = 1e-3; // life: age >= life means dead
+    }
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geo.setAttribute('aData', new THREE.BufferAttribute(this.data, 4).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: true,
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 } }]),
+      vertexShader: /* glsl */ `
+        #include <fog_pars_vertex>
+        attribute vec4 aData;
+        uniform float uScale;
+        varying float vAlpha;
+        void main() {
+          float t = clamp(aData.x / aData.y, 0.0, 1.0);
+          float size = mix(aData.z, aData.w, 1.0 - (1.0 - t) * (1.0 - t));
+          vAlpha = t >= 1.0 ? 0.0 : 0.55 * (1.0 - t);
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = t >= 1.0 ? 0.0 : min(256.0, size * uScale / max(1.0, -mvPosition.z));
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }`,
+      fragmentShader: /* glsl */ `
+        #include <fog_pars_fragment>
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - 0.5) * 2.0;
+          float a = (1.0 - smoothstep(0.2, 1.0, d)) * vAlpha;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(0.92, 0.92, 0.95, a);
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }`,
+    });
+    const pts = new THREE.Points(this.geo, mat);
+    pts.frustumCulled = false;
+    pts.renderOrder = 6;
+    scene.add(pts);
+    this.mat = mat;
+  }
+
+  private mat: THREE.ShaderMaterial;
+
+  /** Point size scale follows the viewport height so puffs keep their world size. */
+  setViewport(heightPx: number, fovDeg: number) {
+    this.mat.uniforms.uScale.value = heightPx / 2 / Math.tan(THREE.MathUtils.degToRad(fovDeg / 2));
+  }
+
+  emit(p: THREE.Vector3, life: number, s0: number, s1: number) {
+    const i = this.next;
+    this.next = (this.next + 1) % this.max;
+    this.pos[i * 3] = p.x;
+    this.pos[i * 3 + 1] = p.y;
+    this.pos[i * 3 + 2] = p.z;
+    this.data[i * 4] = 0;
+    this.data[i * 4 + 1] = life;
+    this.data[i * 4 + 2] = s0;
+    this.data[i * 4 + 3] = s1;
+  }
+
+  update(dt: number) {
+    for (let i = 0; i < this.max; i++) this.data[i * 4] += dt;
+    this.geo.getAttribute('position').needsUpdate = true;
+    this.geo.getAttribute('aData').needsUpdate = true;
   }
 }

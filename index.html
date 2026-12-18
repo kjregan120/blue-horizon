@@ -17,14 +17,22 @@
     <div id="stick-base"><div id="stick-knob"></div></div>
     <button id="btn-fire" class="tbtn" aria-label="Fire guns">GUN</button>
     <button id="btn-boost" class="tbtn small" aria-label="Boost">BOOST</button>
+    <button id="btn-missile" class="tbtn" aria-label="Fire missile">MSL</button>
+    <button id="btn-flare" class="tbtn small" aria-label="Drop flares">FLARE</button>
   </div>
 
   <div id="title" class="overlay">
     <h1>BLUE HORIZON</h1>
     <p class="tag">Carrier jet combat</p>
     <p class="start">TAP TO FLY</p>
-    <p class="help desktop">W / S pitch &nbsp;·&nbsp; A / D bank &nbsp;·&nbsp; Space guns &nbsp;·&nbsp; Shift boost</p>
-    <p class="help mobile">Left thumb: fly &nbsp;·&nbsp; Right thumb: guns &amp; boost</p>
+    <p class="help desktop">W / S pitch &nbsp;·&nbsp; A / D bank &nbsp;·&nbsp; Space guns &nbsp;·&nbsp; F missile &nbsp;·&nbsp; R flare &nbsp;·&nbsp; Shift boost</p>
+    <p class="help mobile">Left thumb: fly &nbsp;·&nbsp; Right thumb: guns, missiles, flares &amp; boost</p>
+  </div>
+
+  <div id="over" class="overlay" hidden>
+    <h2>MISSION FAILED</h2>
+    <p class="tag" id="over-score">SCORE 0</p>
+    <p class="start">TAP TO FLY AGAIN</p>
   </div>
 
   <div id="pause" class="overlay" hidden>

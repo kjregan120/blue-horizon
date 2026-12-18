@@ -1,0 +1,376 @@
+import * as THREE from 'three';
+import type { Player } from './player';
+import type { Enemy } from './enemies';
+import { radialTexture, type Effects } from './fx';
+
+type Owner = 'player' | 'enemy';
+
+interface Spec {
+  maxSpeed: number;
+  accel: number;
+  turn: number; // rad/s
+  gimbal: number; // radians off-boresight before the seeker loses the target
+  life: number;
+  fuse: number; // proximity fuse, metres
+}
+
+/** Player missile: fast and agile, so a good lock almost always kills. */
+const PLAYER_MSL: Spec = { maxSpeed: 620, accel: 420, turn: 2.6, gimbal: 1.4, life: 6, fuse: 20 };
+/**
+ * Enemy missile: faster than the jet but with a wider turn circle, so a hard
+ * break turn at the right moment makes it overshoot. Flares decoy it.
+ */
+const ENEMY_MSL: Spec = { maxSpeed: 430, accel: 260, turn: 0.85, gimbal: 0.9, life: 7.5, fuse: 14 };
+
+export interface Flare {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  life: number;
+  sprite: THREE.Sprite;
+}
+
+export interface Missile {
+  owner: Owner;
+  spec: Spec;
+  pos: THREE.Vector3;
+  dir: THREE.Vector3;
+  speed: number;
+  age: number;
+  active: boolean;
+  target: Enemy | null; // player missiles
+  chasing: 'player' | Flare | null; // enemy missiles
+  trailT: number; // metres flown since the last smoke puff
+  closest: number; // closest approach to its target so far
+  inWindow: boolean; // close enough that a hard break will shake it
+  breakT: number; // seconds of hard break held inside the window
+  needRelease: boolean; // was already breaking when the window opened
+  mesh: THREE.Group;
+}
+
+const NEG_Z = new THREE.Vector3(0, 0, -1);
+const TRAIL_STEP = 9; // metres between smoke puffs
+const OVERSHOOT_RANGE = 260;
+const BREAK_FAR = 650; // metres: the BREAK window opens
+const BREAK_NEAR = 90; // inside this the warhead is committed
+const BREAK_HOLD = 0.18; // seconds of hard break needed
+
+const segFrom = new THREE.Vector3();
+/** Closest distance² from `p` to the segment a→b (swept fuse check). */
+function segDist2(a: THREE.Vector3, b: THREE.Vector3, p: THREE.Vector3) {
+  const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+  const len2 = abx * abx + aby * aby + abz * abz;
+  let t = len2 > 0 ? ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const dx = a.x + abx * t - p.x, dy = a.y + aby * t - p.y, dz = a.z + abz * t - p.z;
+  return dx * dx + dy * dy + dz * dz;
+}
+const aim = new THREE.Vector3();
+const tmp = new THREE.Vector3();
+
+export interface MissileEvents {
+  killEnemy(e: Enemy, by: Missile): void;
+  hitPlayer(m: Missile): void;
+  burst(at: THREE.Vector3): void;
+}
+
+export class Missiles {
+  list: Missile[] = [];
+  flares: Flare[] = [];
+  /** Missiles dodged by a break turn since the last read (for feedback). */
+  shaken = 0;
+
+  constructor(scene: THREE.Scene, private fx: Effects) {
+    const bodyGeo = new THREE.CylinderGeometry(0.22, 0.22, 3.4, 6);
+    bodyGeo.rotateX(Math.PI / 2);
+    const noseGeo = new THREE.ConeGeometry(0.22, 0.8, 6);
+    noseGeo.rotateX(-Math.PI / 2);
+    noseGeo.translate(0, 0, -2.1);
+    const finGeo = new THREE.BoxGeometry(1.2, 0.05, 0.5);
+    finGeo.translate(0, 0, 1.4);
+    const finGeo2 = finGeo.clone();
+    finGeo2.rotateZ(Math.PI / 2);
+    const white = new THREE.MeshStandardMaterial({ color: '#e8ecef', roughness: 0.5 });
+    const dark = new THREE.MeshStandardMaterial({ color: '#4a3f3a', roughness: 0.6 });
+    const glowTex = radialTexture([[0, 'rgba(255,255,230,1)'], [0.3, 'rgba(255,200,90,0.9)'], [1, 'rgba(255,90,20,0)']]);
+    const flareTex = radialTexture([[0, 'rgba(255,255,255,1)'], [0.2, 'rgba(255,250,200,0.95)'], [0.5, 'rgba(255,170,60,0.45)'], [1, 'rgba(255,120,20,0)']]);
+
+    for (let i = 0; i < 16; i++) {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, white);
+      const nose = new THREE.Mesh(noseGeo, dark);
+      const f1 = new THREE.Mesh(finGeo, dark);
+      const f2 = new THREE.Mesh(finGeo2, dark);
+      const flame = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+      flame.position.z = 2.3;
+      flame.scale.setScalar(4);
+      g.add(body, nose, f1, f2, flame);
+      g.visible = false;
+      scene.add(g);
+      this.list.push({
+        owner: 'player', spec: PLAYER_MSL, pos: new THREE.Vector3(), dir: new THREE.Vector3(), speed: 0,
+        age: 0, active: false, target: null, chasing: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, needRelease: false, mesh: g,
+      });
+    }
+    for (let i = 0; i < 12; i++) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: flareTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
+      sprite.visible = false;
+      sprite.scale.setScalar(9);
+      scene.add(sprite);
+      this.flares.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, sprite });
+    }
+  }
+
+  private spawn(owner: Owner, from: THREE.Vector3, dir: THREE.Vector3, speed: number) {
+    const m = this.list.find((x) => !x.active);
+    if (!m) return null;
+    m.owner = owner;
+    m.spec = owner === 'player' ? PLAYER_MSL : ENEMY_MSL;
+    m.pos.copy(from);
+    m.dir.copy(dir).normalize();
+    m.speed = speed;
+    m.age = 0;
+    m.active = true;
+    m.target = null;
+    m.chasing = null;
+    m.trailT = 0;
+    m.closest = Infinity;
+    m.inWindow = false;
+    m.breakT = 0;
+    m.needRelease = false;
+    m.mesh.visible = true;
+    return m;
+  }
+
+  firePlayer(player: Player, target: Enemy | null, side: number) {
+    const from = tmp.copy(player.pos).addScaledVector(player.right, side * 2.5).addScaledVector(player.up, -2.2).addScaledVector(player.fwd, 2);
+    const m = this.spawn('player', from, player.fwd, player.speed);
+    if (m) m.target = target;
+    return m;
+  }
+
+  fireEnemy(e: Enemy) {
+    const from = tmp.copy(e.pos).addScaledVector(e.dir, 10);
+    const m = this.spawn('enemy', from, e.dir, e.speed);
+    if (m) m.chasing = 'player';
+    return m;
+  }
+
+  /** Eject a pair of flares; each enemy missile chasing the player is likely to bite. */
+  dropFlares(player: Player) {
+    const pair: Flare[] = [];
+    for (const side of [-1, 1]) {
+      const f = this.flares.find((x) => x.life <= 0);
+      if (!f) break;
+      f.pos.copy(player.pos).addScaledVector(player.up, -3).addScaledVector(player.fwd, -6);
+      f.vel.copy(player.fwd).multiplyScalar(player.speed * 0.55)
+        .addScaledVector(player.right, side * 35)
+        .addScaledVector(player.up, -25);
+      f.life = 3.2;
+      f.sprite.visible = true;
+      pair.push(f);
+    }
+    if (!pair.length) return;
+    for (const m of this.list) {
+      if (m.active && m.owner === 'enemy' && m.chasing === 'player' && Math.random() < 0.85) {
+        m.chasing = pair[Math.floor(Math.random() * pair.length)];
+      }
+    }
+  }
+
+  /** Enemy missiles currently homing on the player. */
+  threats() {
+    return this.list.filter((m) => m.active && m.owner === 'enemy' && m.chasing === 'player');
+  }
+
+  activeEnemyMissiles() {
+    let n = 0;
+    for (const m of this.list) if (m.active && m.owner === 'enemy') n++;
+    return n;
+  }
+
+  clear(owner?: Owner) {
+    for (const m of this.list) {
+      if (owner && m.owner !== owner) continue;
+      m.active = false;
+      m.mesh.visible = false;
+    }
+  }
+
+  update(dt: number, player: Player, playerAlive: boolean, enemies: Enemy[], ev: MissileEvents) {
+    for (const f of this.flares) {
+      if (f.life <= 0) continue;
+      f.life -= dt;
+      f.vel.y -= 30 * dt;
+      f.vel.multiplyScalar(1 - Math.min(1, dt * 0.6));
+      f.pos.addScaledVector(f.vel, dt);
+      f.sprite.position.copy(f.pos);
+      f.sprite.scale.setScalar(7 + Math.random() * 5);
+      if (Math.random() < dt * 25) this.fx.trail(f.pos, false);
+      if (f.life <= 0) f.sprite.visible = false;
+    }
+
+    for (const m of this.list) {
+      if (!m.active) continue;
+      const s = m.spec;
+      m.age += dt;
+      m.speed = Math.min(s.maxSpeed, m.speed + s.accel * dt);
+
+      // Where is the seeker looking?
+      let goal: THREE.Vector3 | null = null;
+      let goalVel: THREE.Vector3 | null = null;
+      let goalSpeed = 0;
+      if (m.owner === 'player') {
+        if (m.target && m.target.alive) {
+          goal = m.target.pos;
+          goalVel = m.target.dir;
+          goalSpeed = m.target.speed;
+        } else m.target = null;
+      } else if (m.chasing === 'player') {
+        if (playerAlive) {
+          goal = player.pos;
+          goalVel = player.fwd;
+          goalSpeed = player.speed;
+        } else m.chasing = null;
+      } else if (m.chasing) {
+        if (m.chasing.life > 0) {
+          goal = m.chasing.pos;
+          goalVel = m.chasing.vel;
+          goalSpeed = 1;
+        } else m.chasing = null;
+      }
+
+      if (goal && goalVel) {
+        const dist = tmp.subVectors(goal, m.pos).length();
+        // Overshoot: once a missile has gone past its target and the gap is
+        // opening again, it can't come back around. Timing a hard break turn
+        // so it flies past is how you dodge without flares.
+        if (m.owner === 'enemy' && m.chasing === 'player' && m.closest < OVERSHOOT_RANGE && dist > m.closest + 25) {
+          m.chasing = null;
+          goal = null;
+        }
+        m.closest = Math.min(m.closest, dist);
+
+        // Break window: a hard break turn held while the missile is close
+        // shakes it off. Too early does nothing; flying straight gets you hit.
+        if (goal && m.owner === 'enemy' && m.chasing === 'player') {
+          const was = m.inWindow;
+          m.inWindow = dist < BREAK_FAR && dist > BREAK_NEAR;
+          // A break already held when the window opens doesn't count: you have
+          // to start it at the right moment.
+          if (m.inWindow && !was) m.needRelease = player.breaking;
+          if (!player.breaking) m.needRelease = false;
+          if (m.inWindow && player.breaking && !m.needRelease) m.breakT += dt;
+          else m.breakT = Math.max(0, m.breakT - dt * 0.5);
+          if (m.breakT >= BREAK_HOLD) {
+            m.chasing = null;
+            m.inWindow = false;
+            goal = null;
+            this.shaken++;
+          }
+        }
+      }
+
+      if (goal && goalVel) {
+        const dist = tmp.subVectors(goal, m.pos).length();
+        const tGo = Math.min(3, dist / Math.max(m.speed, 1));
+        aim.copy(goal).addScaledVector(goalVel, goalSpeed * tGo * 0.8).sub(m.pos).normalize();
+        const off = m.dir.angleTo(aim);
+        if (off > s.gimbal) {
+          // Target slipped outside the seeker: the missile flies on blind.
+          m.target = null;
+          m.chasing = null;
+        } else if (off > 1e-4) {
+          m.dir.lerp(aim, Math.min(1, (s.turn * dt) / off)).normalize();
+        }
+      }
+
+      segFrom.copy(m.pos);
+      m.pos.addScaledVector(m.dir, m.speed * dt);
+      m.mesh.position.copy(m.pos);
+      m.mesh.quaternion.setFromUnitVectors(NEG_Z, m.dir);
+
+      // Lay smoke by distance so the trail stays continuous at any speed.
+      m.trailT += m.speed * dt;
+      while (m.trailT >= TRAIL_STEP) {
+        m.trailT -= TRAIL_STEP;
+        this.fx.trail(tmp.copy(m.pos).addScaledVector(m.dir, -3 - m.trailT), false);
+      }
+
+      // Detonation checks.
+      let boom = false;
+      if (m.owner === 'player') {
+        for (const e of enemies) {
+          if (e.alive && segDist2(segFrom, m.pos, e.pos) < s.fuse * s.fuse) {
+            ev.killEnemy(e, m);
+            boom = true;
+            break;
+          }
+        }
+      } else if (playerAlive && m.chasing === 'player' && segDist2(segFrom, m.pos, player.pos) < s.fuse * s.fuse) {
+        ev.hitPlayer(m);
+        boom = true;
+      } else if (m.chasing && m.chasing !== 'player' && segDist2(segFrom, m.pos, m.chasing.pos) < 100) {
+        ev.burst(m.pos);
+        boom = true;
+      }
+      if (!boom && (m.age > s.life || m.pos.y < 2)) {
+        ev.burst(m.pos);
+        boom = true;
+      }
+      if (boom) {
+        m.active = false;
+        m.mesh.visible = false;
+      }
+    }
+  }
+}
+
+/**
+ * Picks the bandit nearest the crosshair and builds up a lock on it.
+ * Keep it inside the lock circle for LOCK_TIME and the missile becomes a sure thing.
+ */
+export class LockOn {
+  target: Enemy | null = null;
+  progress = 0; // 0..1
+  static readonly CONE = THREE.MathUtils.degToRad(11);
+  static readonly HOLD = THREE.MathUtils.degToRad(16);
+  static readonly RANGE = 3200;
+  static readonly LOCK_TIME = 0.75;
+
+  get locked() {
+    return this.target !== null && this.progress >= 1;
+  }
+
+  reset() {
+    this.target = null;
+    this.progress = 0;
+  }
+
+  update(dt: number, player: Player, enemies: Enemy[]) {
+    const angleTo = (e: Enemy) => {
+      tmp.subVectors(e.pos, player.pos);
+      const d = tmp.length();
+      if (d > LockOn.RANGE || d < 60) return Infinity;
+      return player.fwd.angleTo(tmp.divideScalar(d));
+    };
+
+    if (this.target && (!this.target.alive || angleTo(this.target) > LockOn.HOLD)) this.reset();
+
+    if (!this.target) {
+      let best: Enemy | null = null;
+      let bestA: number = LockOn.CONE;
+      for (const e of enemies) {
+        if (!e.alive) continue;
+        const a = angleTo(e);
+        if (a < bestA) {
+          bestA = a;
+          best = e;
+        }
+      }
+      this.target = best;
+      this.progress = 0;
+    }
+
+    if (this.target) this.progress = Math.min(1, this.progress + dt / LockOn.LOCK_TIME);
+  }
+}
