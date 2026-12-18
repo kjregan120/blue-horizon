@@ -5,7 +5,7 @@ import { radialTexture, type Effects } from './fx';
 
 type Owner = 'player' | 'enemy';
 
-interface Spec {
+export interface Spec {
   maxSpeed: number;
   accel: number;
   turn: number; // rad/s
@@ -15,7 +15,7 @@ interface Spec {
 }
 
 /** Player missile: fast and agile, so a good lock almost always kills. */
-const PLAYER_MSL: Spec = { maxSpeed: 620, accel: 420, turn: 2.6, gimbal: 1.4, life: 6, fuse: 20 };
+export const PLAYER_MSL: Spec = { maxSpeed: 620, accel: 420, turn: 2.6, gimbal: 1.4, life: 6, fuse: 20 };
 /**
  * Enemy missile: faster than the jet but with a wider turn circle, so a hard
  * break turn at the right moment makes it overshoot. Flares decoy it.
@@ -68,7 +68,7 @@ const aim = new THREE.Vector3();
 const tmp = new THREE.Vector3();
 
 export interface MissileEvents {
-  killEnemy(e: Enemy, by: Missile): void;
+  hitEnemy(e: Enemy, by: Missile): void;
   hitPlayer(m: Missile): void;
   burst(at: THREE.Vector3): void;
 }
@@ -78,6 +78,8 @@ export class Missiles {
   flares: Flare[] = [];
   /** Missiles dodged by a break turn since the last read (for feedback). */
   shaken = 0;
+  /** The loadout picked before the mission. */
+  playerSpec: Spec = PLAYER_MSL;
 
   constructor(scene: THREE.Scene, private fx: Effects) {
     const bodyGeo = new THREE.CylinderGeometry(0.22, 0.22, 3.4, 6);
@@ -124,7 +126,7 @@ export class Missiles {
     const m = this.list.find((x) => !x.active);
     if (!m) return null;
     m.owner = owner;
-    m.spec = owner === 'player' ? PLAYER_MSL : ENEMY_MSL;
+    m.spec = owner === 'player' ? this.playerSpec : ENEMY_MSL;
     m.pos.copy(from);
     m.dir.copy(dir).normalize();
     m.speed = speed;
@@ -148,9 +150,9 @@ export class Missiles {
     return m;
   }
 
-  fireEnemy(e: Enemy) {
-    const from = tmp.copy(e.pos).addScaledVector(e.dir, 10);
-    const m = this.spawn('enemy', from, e.dir, e.speed);
+  fireEnemy(e: Enemy, dir: THREE.Vector3 = e.dir) {
+    const from = tmp.copy(e.pos).addScaledVector(dir, 10);
+    const m = this.spawn('enemy', from, dir, e.speed);
     if (m) m.chasing = 'player';
     return m;
   }
@@ -300,8 +302,9 @@ export class Missiles {
       let boom = false;
       if (m.owner === 'player') {
         for (const e of enemies) {
-          if (e.alive && segDist2(segFrom, m.pos, e.pos) < s.fuse * s.fuse) {
-            ev.killEnemy(e, m);
+          const fuse = Math.max(s.fuse, e.radius);
+          if (e.alive && segDist2(segFrom, m.pos, e.pos) < fuse * fuse) {
+            ev.hitEnemy(e, m);
             boom = true;
             break;
           }
@@ -327,15 +330,23 @@ export class Missiles {
 
 /**
  * Picks the bandit nearest the crosshair and builds up a lock on it.
- * Keep it inside the lock circle for LOCK_TIME and the missile becomes a sure thing.
+ * Keep it inside the lock circle for `lockTime` and the missile becomes a sure thing.
  */
 export class LockOn {
   target: Enemy | null = null;
   progress = 0; // 0..1
-  static readonly CONE = THREE.MathUtils.degToRad(11);
-  static readonly HOLD = THREE.MathUtils.degToRad(16);
-  static readonly RANGE = 3200;
-  static readonly LOCK_TIME = 0.75;
+  cone = THREE.MathUtils.degToRad(11);
+  hold = THREE.MathUtils.degToRad(16);
+  range = 3200;
+  lockTime = 0.75;
+
+  configure(coneDeg: number, range: number, lockTime: number) {
+    this.cone = THREE.MathUtils.degToRad(coneDeg);
+    this.hold = THREE.MathUtils.degToRad(coneDeg + 5);
+    this.range = range;
+    this.lockTime = lockTime;
+    this.reset();
+  }
 
   get locked() {
     return this.target !== null && this.progress >= 1;
@@ -350,15 +361,15 @@ export class LockOn {
     const angleTo = (e: Enemy) => {
       tmp.subVectors(e.pos, player.pos);
       const d = tmp.length();
-      if (d > LockOn.RANGE || d < 60) return Infinity;
+      if (d > this.range || d < 60) return Infinity;
       return player.fwd.angleTo(tmp.divideScalar(d));
     };
 
-    if (this.target && (!this.target.alive || angleTo(this.target) > LockOn.HOLD)) this.reset();
+    if (this.target && (!this.target.alive || angleTo(this.target) > this.hold)) this.reset();
 
     if (!this.target) {
       let best: Enemy | null = null;
-      let bestA: number = LockOn.CONE;
+      let bestA: number = this.cone;
       for (const e of enemies) {
         if (!e.alive) continue;
         const a = angleTo(e);
@@ -371,6 +382,6 @@ export class LockOn {
       this.progress = 0;
     }
 
-    if (this.target) this.progress = Math.min(1, this.progress + dt / LockOn.LOCK_TIME);
+    if (this.target) this.progress = Math.min(1, this.progress + dt / this.lockTime);
   }
 }

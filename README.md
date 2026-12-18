@@ -19,11 +19,19 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 
 - **Lock on:** keep a bandit inside the dashed circle until the diamond closes and turns red (**LOCK**), then fire a missile. Unlocked missiles fly straight.
 - **Enemy missiles:** **MISSILE** means one is tracking you. When **◀ BREAK ▶** flashes, bank hard and pull: start the turn then, not before, and it flies past. Or drop flares, which fool most missiles.
-- **Armor and lives:** the bar at the bottom is your armor. Lose it and you lose a jet; you have three. Clearing a wave rearms you and repairs some damage.
+- **Armor and lives:** the ARM bar at the bottom is your armor. Lose it and you lose a jet; you have three. Clearing a wave repairs some damage and adds a flare.
+
+## The mission
+
+1. **Pick your missiles:** NEEDLE (24, short range, quick lock), LANCE (16, all-rounder) or LONGBOW (10, long range, hits the boss hardest).
+2. **Clear the waves.** Watch the FUEL bar: boost burns it twice as fast, and running dry costs a jet.
+3. **Meet the tanker:** steer the orange basket into the ring and hold it there until the tanks are full. Boost closes the gap faster.
+4. **Clear the second leg, then sink the destroyer.** It fires missiles back; its health bar is top-right.
+5. **Land on the carrier:** keep the GLIDE ball on its line and the LINE-UP marker centred, and touch down near the wires. Graded A–D; landing short, off the deck or too hard is a crash.
 
 ## Status
 
-Playable: flight, HUD, guns, lock-on missiles, enemy missiles with break-turn dodging and flares, armor, lives, waves and game over. Coming next: a full mission (missile loadout, mid-air refueling, a boss target, carrier landing). See [PLAN.md](PLAN.md).
+Mission 1 plays end to end: loadout, two legs of waves, mid-air refueling, a destroyer boss, carrier landing and a results screen with a saved best score. Coming next: audio and polish, then missions 2–4. See [PLAN.md](PLAN.md).
 
 ## Develop
 

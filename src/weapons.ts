@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Player } from './player';
-import { ENEMY_RADIUS, type Enemy } from './enemies';
+import type { Enemy } from './enemies';
 
 const MAX = 160;
 const RATE = 1 / 16;
@@ -83,7 +83,7 @@ export class Guns {
         const dx = b.prev.x + seg.x * t - e.pos.x;
         const dy = b.prev.y + seg.y * t - e.pos.y;
         const dz = b.prev.z + seg.z * t - e.pos.z;
-        if (dx * dx + dy * dy + dz * dz < ENEMY_RADIUS * ENEMY_RADIUS) {
+        if (dx * dx + dy * dy + dz * dz < e.radius * e.radius) {
           b.life = 0;
           onHit(e, b.pos);
           break;

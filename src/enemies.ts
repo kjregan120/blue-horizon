@@ -19,6 +19,9 @@ export class Enemy {
   jink = new THREE.Vector3();
   turnRate = 0.7;
   fireCooldown = 5;
+  radius = ENEMY_RADIUS;
+  /** The mission's big target: not flown by the fighter AI. */
+  boss = false;
 
   constructor(geo: THREE.BufferGeometry, mat: THREE.MeshStandardMaterial) {
     this.mesh = new THREE.Mesh(geo, mat.clone());

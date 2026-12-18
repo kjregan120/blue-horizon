@@ -62,13 +62,28 @@ export class Player {
     const target = (input.boost ? BOOST : CRUISE) - this.pitch * 40 - pull * 35;
     this.speed += (target - this.speed) * Math.min(1, dt * 0.9);
 
+    this.updateBasis();
+    this.pos.addScaledVector(this.fwd, this.speed * dt);
+    if (this.pos.y < MIN_ALT) this.pos.y = MIN_ALT;
+  }
+
+  /** Scripted flight (refueling, carrier approach): place the jet directly. */
+  setPose(pos: THREE.Vector3, heading: number, pitch: number, roll: number, speed: number) {
+    this.pos.copy(pos);
+    this.heading = heading;
+    this.pitch = pitch;
+    this.roll = roll;
+    this.speed = speed;
+    this.boosting = this.lowAlt = this.pulling = this.breaking = false;
+    this.updateBasis();
+  }
+
+  private updateBasis() {
     this.euler.set(this.pitch, this.heading, this.roll);
     this.quat.setFromEuler(this.euler);
     this.fwd.set(0, 0, -1).applyQuaternion(this.quat);
     this.right.set(1, 0, 0).applyQuaternion(this.quat);
     this.up.set(0, 1, 0).applyQuaternion(this.quat);
-    this.pos.addScaledVector(this.fwd, this.speed * dt);
-    if (this.pos.y < MIN_ALT) this.pos.y = MIN_ALT;
   }
 
   /** Compass heading in degrees, 0 = start direction, increasing to the right. */
@@ -80,14 +95,7 @@ export class Player {
 /** Low-poly jet, nose along -Z, about 15 m long. Built in code: no model files. */
 export function makeJetGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const add = (g: THREE.BufferGeometry, color: THREE.ColorRepresentation) => {
-    const c = new THREE.Color(color);
-    const n = g.getAttribute('position').count;
-    const cols = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) cols.set([c.r, c.g, c.b], i * 3);
-    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    parts.push(g.index ? g.toNonIndexed() : g);
-  };
+  const add = (g: THREE.BufferGeometry, color: THREE.ColorRepresentation) => parts.push(colorize(g, color));
 
   const body = new THREE.CylinderGeometry(0.9, 1.1, 11, 8);
   body.rotateX(Math.PI / 2);
@@ -151,7 +159,18 @@ export function makeJetGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
-function mergeNonIndexed(geos: THREE.BufferGeometry[]) {
+/** Non-indexed copy of `g` with every vertex painted `color`. */
+export function colorize(g: THREE.BufferGeometry, color: THREE.ColorRepresentation) {
+  const c = new THREE.Color(color);
+  const out = g.index ? g.toNonIndexed() : g;
+  const n = out.getAttribute('position').count;
+  const cols = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) cols.set([c.r, c.g, c.b], i * 3);
+  out.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return out;
+}
+
+export function mergeNonIndexed(geos: THREE.BufferGeometry[]) {
   let total = 0;
   for (const g of geos) total += g.getAttribute('position').count;
   const pos = new Float32Array(total * 3);

@@ -27,13 +27,34 @@
     <p class="start">TAP TO FLY</p>
     <p class="help desktop">W / S pitch &nbsp;·&nbsp; A / D bank &nbsp;·&nbsp; Space guns &nbsp;·&nbsp; F missile &nbsp;·&nbsp; R flare &nbsp;·&nbsp; Shift boost</p>
     <p class="help mobile">Left thumb: fly &nbsp;·&nbsp; Right thumb: guns, missiles, flares &amp; boost</p>
+    <p class="tag" id="best"></p>
+  </div>
+
+  <div id="loadout" class="overlay" hidden>
+    <p class="tag" id="lo-mission">MISSION 1</p>
+    <p class="brief" id="lo-brief"></p>
+    <h3>CHOOSE YOUR MISSILES</h3>
+    <div class="cards">
+      <button data-loadout="0"></button>
+      <button data-loadout="1"></button>
+      <button data-loadout="2"></button>
+    </div>
+  </div>
+
+  <div id="results" class="overlay" hidden>
+    <h2 id="rs-title">MISSION COMPLETE</h2>
+    <div id="rs-rows"></div>
+    <p class="tag" id="rs-score"></p>
+    <p class="start" id="rs-next">TAP TO CONTINUE</p>
   </div>
 
   <div id="over" class="overlay" hidden>
     <h2>MISSION FAILED</h2>
     <p class="tag" id="over-score">SCORE 0</p>
-    <p class="start">TAP TO FLY AGAIN</p>
+    <p class="start">TAP TO TRY AGAIN</p>
   </div>
+
+  <div id="fade"></div>
 
   <div id="pause" class="overlay" hidden>
     <h2>PAUSED</h2>

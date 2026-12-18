@@ -9,25 +9,39 @@ import { Effects } from './fx';
 import { Hud, readSafeArea } from './hud';
 import { Sound } from './audio';
 import { LockOn, Missiles, type Missile } from './missiles';
+import { Boss } from './props';
+import { Approach, Refuel } from './ops';
+import { LOADOUTS, MISSIONS, type Loadout, type Mission } from './missions';
 
-type GameState = 'title' | 'flight' | 'down' | 'over' | 'paused';
+type GameState = 'title' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
+/** Where we are inside a mission while flying. */
+type Phase = 'leg' | 'tanker' | 'boss' | 'approach';
 
 const START_LIVES = 3;
-const START_MISSILES = 16;
-const MAX_MISSILES = 24;
 const START_FLARES = 8;
 const MAX_FLARES = 12;
 const MISSILE_DAMAGE = 40;
 const COLLISION_DAMAGE = 50;
 const RESPAWN_SHIELD = 3;
+const FUEL_BURN = 0.45; // % per second at cruise; boost burns double
+const BOSS_BONUS = 5000;
+const REFUEL_BONUS = 500;
+const LANDING_BONUS: Record<string, number> = { A: 3000, B: 2000, C: 1000, D: 500 };
+const BEST_KEY = 'blue-horizon-best';
 
-const canvas = document.getElementById('game') as HTMLCanvasElement;
-const hudCanvas = document.getElementById('hud') as HTMLCanvasElement;
-const titleEl = document.getElementById('title')!;
-const pauseEl = document.getElementById('pause')!;
-const overEl = document.getElementById('over')!;
-const overScoreEl = document.getElementById('over-score')!;
-const missileBtn = document.getElementById('btn-missile')!;
+const $ = (id: string) => document.getElementById(id)!;
+const canvas = $('game') as HTMLCanvasElement;
+const hudCanvas = $('hud') as HTMLCanvasElement;
+const titleEl = $('title');
+const bestEl = $('best');
+const loadoutEl = $('loadout');
+const pauseEl = $('pause');
+const overEl = $('over');
+const overScoreEl = $('over-score');
+const resultsEl = $('results');
+const fadeEl = $('fade');
+const touchEl = $('touch');
+const missileBtn = $('btn-missile');
 
 const lowEnd = (navigator.hardwareConcurrency ?? 8) <= 4;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2, powerPreference: 'high-performance' });
@@ -44,11 +58,24 @@ const missiles = new Missiles(scene, fx);
 const lock = new LockOn();
 const hud = new Hud(hudCanvas);
 const sound = new Sound();
+const boss = new Boss(scene, fx);
+const refuel = new Refuel(scene);
+const approach = new Approach(scene);
 
 let state: GameState = 'title';
 let stateBeforePause: GameState = 'flight';
+let phase: Phase = 'leg';
+let mission: Mission = MISSIONS[0];
+let missionIndex = 0;
+let loadout: Loadout = LOADOUTS[1];
+/** Everything guns, missiles, lock-on and the HUD can shoot at. */
+let targets: Enemy[] = enemies.list;
+
 let score = 0;
-let wave = 0;
+let wave = 0; // overall difficulty, counts up through the mission
+let leg = 0;
+let legWave = 0;
+let waveCleared = true;
 let message = '';
 let messageAlpha = 0;
 let nextWaveIn = 0;
@@ -57,14 +84,39 @@ let shake = 0;
 let time = 0;
 
 let armor = 100;
+let fuel = 100;
 let lives = START_LIVES;
-let missilesLeft = START_MISSILES;
+let missilesLeft = 0;
 let flaresLeft = START_FLARES;
 let shield = 0; // respawn invulnerability, seconds
 let damageFlash = 0;
 let downTimer = 0;
 let deathSpin = 0;
 let missileSide = 1;
+
+// Mission tally for the results screen.
+let kills = 0;
+let refueled = false;
+let bossSunk = false;
+
+// Timed hand-offs between phases, and the black fade used for cuts.
+let afterT = 0;
+let afterFn: (() => void) | null = null;
+let fade = 0;
+let fadeDir = 0;
+let fadeThen: (() => void) | null = null;
+let overlayShownAt = 0;
+
+function later(seconds: number, fn: () => void) {
+  afterT = seconds;
+  afterFn = fn;
+}
+/** A hand-off is queued or the screen is fading out: don't start another. */
+const busy = () => afterFn !== null || fadeDir > 0;
+function cut(then: () => void) {
+  fadeThen = then;
+  fadeDir = 1;
+}
 
 function resize() {
   const w = innerWidth;
@@ -88,26 +140,227 @@ function flash(text: string, seconds = 2.2) {
   messageAlpha = seconds;
 }
 
-function startGame() {
-  player.reset();
+function best() {
+  return Number(localStorage.getItem(BEST_KEY) ?? 0) || 0;
+}
+function showBest() {
+  const b = best();
+  bestEl.textContent = b > 0 ? `BEST ${b}` : '';
+}
+showBest();
+
+function showOverlay(el: HTMLElement) {
+  for (const o of [titleEl, loadoutEl, overEl, resultsEl]) o.hidden = o !== el;
+  overlayShownAt = performance.now();
+}
+/** Ignore taps that arrive right after an overlay appears (a thumb still on a button). */
+const overlayReady = (ms = 400) => performance.now() - overlayShownAt > ms;
+
+// ---------------------------------------------------------------- mission flow
+
+function clearCombat() {
   enemies.clear();
   guns.clear();
   missiles.clear();
   lock.reset();
-  score = 0;
+}
+
+function showLoadout(newCampaign: boolean) {
+  if (newCampaign) {
+    missionIndex = 0;
+    score = 0;
+    lives = START_LIVES;
+  }
+  mission = MISSIONS[missionIndex];
+  $('lo-mission').textContent = `MISSION ${missionIndex + 1} · ${mission.name}`;
+  $('lo-brief').textContent = mission.briefing;
+  approach.end();
+  boss.hide();
+  refuel.end();
+  clearCombat();
+  state = 'loadout';
+  showOverlay(loadoutEl);
+}
+
+function startMission(pick: Loadout) {
+  loadout = pick;
+  missiles.playerSpec = pick.spec;
+  lock.configure(pick.cone, pick.range, pick.lockTime);
+  player.reset();
+  clearCombat();
+  boss.hide();
+  approach.end();
+  refuel.end();
+  targets = enemies.list;
   wave = 0;
+  leg = 0;
+  legWave = 0;
+  waveCleared = true;
+  nextWaveIn = 1.5;
   armor = 100;
-  lives = START_LIVES;
-  missilesLeft = START_MISSILES;
+  fuel = 100;
+  missilesLeft = pick.count;
   flaresLeft = START_FLARES;
   shield = 0;
   damageFlash = 0;
-  nextWaveIn = 1.2;
-  flash('GET READY');
+  kills = 0;
+  refueled = bossSunk = false;
+  afterFn = null;
+  phase = 'leg';
   state = 'flight';
-  titleEl.hidden = true;
-  overEl.hidden = true;
+  flash(`MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
+  for (const o of [titleEl, loadoutEl, overEl, resultsEl]) o.hidden = true;
 }
+
+function updateLeg(dt: number) {
+  if (enemies.aliveCount > 0 || busy()) return;
+  const waves = mission.legs[leg];
+  if (!waveCleared) {
+    waveCleared = true;
+    armor = Math.min(100, armor + 20);
+    flaresLeft = Math.min(MAX_FLARES, flaresLeft + 1);
+    if (legWave >= waves.length) {
+      if (leg < mission.legs.length - 1) {
+        flash('SKIES CLEAR · TANKER AHEAD', 3);
+        later(2.6, () => cut(startRefuel));
+      } else {
+        flash('SKIES CLEAR · TARGET AHEAD', 3);
+        later(1.8, startBoss);
+      }
+      return;
+    }
+    flash('WAVE CLEAR');
+    nextWaveIn = 2.5;
+  }
+  nextWaveIn -= dt;
+  if (nextWaveIn <= 0) {
+    wave++;
+    enemies.spawnWave(waves[legWave], player, wave);
+    legWave++;
+    waveCleared = false;
+    flash(`WAVE ${legWave} OF ${waves.length}`);
+  }
+}
+
+function startRefuel() {
+  clearCombat();
+  phase = 'tanker';
+  refuel.begin(player);
+  flash('JOIN THE TANKER', 2.5);
+}
+
+function updateRefuel(dt: number) {
+  fuel = Math.min(100, fuel + refuel.update(dt, input, player));
+  if (busy()) return;
+  if (fuel >= 100) {
+    refueled = true;
+    score += REFUEL_BONUS;
+    flash(`TANKS FULL  +${REFUEL_BONUS}`, 2.5);
+    later(1.8, () => cut(endRefuel));
+  } else if (refuel.timeLeft <= 0) {
+    flash('TANKER LEAVING · PRESS ON', 2.5);
+    later(1.8, () => cut(endRefuel));
+  }
+}
+
+function endRefuel() {
+  refuel.end();
+  player.setPose(player.pos, player.heading, 0, 0, 210);
+  phase = 'leg';
+  leg++;
+  legWave = 0;
+  waveCleared = true;
+  nextWaveIn = 2;
+  armor = Math.min(100, armor + 30);
+  flaresLeft = Math.max(flaresLeft, START_FLARES);
+  flash(`LEG ${leg + 1}`);
+}
+
+function startBoss() {
+  phase = 'boss';
+  boss.spawn(player, mission.bossHp);
+  targets = enemies.list.concat(boss.e);
+  wave++;
+  enemies.spawnWave(mission.escorts, player, wave);
+  flash('DESTROYER AHEAD · SINK IT', 3);
+}
+
+function damageBoss(amount: number) {
+  if (!boss.alive) return;
+  boss.e.hp -= amount;
+  boss.e.flash = 0.15;
+  if (boss.e.hp > 0) return;
+  boss.destroy();
+  bossSunk = true;
+  score += BOSS_BONUS;
+  shake = Math.max(shake, 1.5);
+  sound.explosion();
+  fx.explode(boss.e.pos, boss.e.dir);
+  if (lock.target === boss.e) lock.reset();
+  flash(`TARGET DESTROYED  +${BOSS_BONUS}`, 3.5);
+  later(5, () => cut(startApproach));
+}
+
+function startApproach() {
+  clearCombat();
+  boss.hide();
+  targets = enemies.list;
+  phase = 'approach';
+  approach.begin(player);
+  flash('CARRIER IN SIGHT · CALL THE BALL', 3);
+}
+
+function updateApproach(dt: number) {
+  const before = approach.outcome;
+  approach.update(dt, input, player);
+  if (before !== 'flying' || approach.outcome === 'flying') return;
+  if (approach.outcome === 'crash') {
+    die(approach.reason);
+    return;
+  }
+  if (approach.outcome === 'trap') {
+    flash(`TRAPPED · GRADE ${approach.grade}`, 3);
+    shake = 0.8;
+  } else flash('BOLTER · NO WIRE', 3);
+  later(3, showResults);
+}
+
+function showResults() {
+  state = 'results';
+  sound.tones(0, false, false);
+  const grade = approach.grade || 'CRASH';
+  const landBonus = LANDING_BONUS[grade] ?? 0;
+  score += landBonus;
+  const isBest = score > best();
+  if (isBest) localStorage.setItem(BEST_KEY, String(score));
+  showBest();
+  const last = missionIndex >= MISSIONS.length - 1;
+  const rows: [string, string][] = [
+    ['Bandits downed', String(kills)],
+    ['Tanker', refueled ? `FULL  +${REFUEL_BONUS}` : 'MISSED'],
+    ['Destroyer', bossSunk ? `SUNK  +${BOSS_BONUS}` : '—'],
+    ['Landing', grade === 'CRASH' ? 'CRASHED' : grade === 'BOLTER' ? 'BOLTER' : `GRADE ${grade}  +${landBonus}`],
+  ];
+  $('rs-title').textContent = `MISSION ${missionIndex + 1} COMPLETE`;
+  $('rs-rows').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  $('rs-score').textContent = `SCORE ${score}${isBest ? '  ·  NEW BEST' : ''}`;
+  $('rs-next').textContent = last ? 'TAP TO CONTINUE' : 'TAP FOR NEXT MISSION';
+  showOverlay(resultsEl);
+}
+
+function leaveResults() {
+  if (missionIndex < MISSIONS.length - 1) {
+    missionIndex++;
+    showLoadout(false);
+  } else {
+    approach.end();
+    player.reset();
+    state = 'title';
+    showOverlay(titleEl);
+  }
+}
+
+// ---------------------------------------------------------------- combat
 
 function destroyEnemy(e: Enemy, points: number) {
   e.alive = false;
@@ -115,17 +368,18 @@ function destroyEnemy(e: Enemy, points: number) {
   fx.explode(e.pos, e.dir.clone().multiplyScalar(e.speed));
   sound.explosion();
   score += points;
+  kills++;
   shake = Math.max(shake, 160 / Math.max(200, e.pos.distanceTo(player.pos)));
   if (lock.target === e) lock.reset();
 }
 
 function onGunHit(e: Enemy, at: THREE.Vector3) {
-  e.hp--;
   e.flash = 0.12;
   hitMarker = 0.25;
   fx.spark(at);
   sound.hit();
-  if (e.hp <= 0) destroyEnemy(e, 100 * wave);
+  if (e.boss) damageBoss(1);
+  else if (--e.hp <= 0) destroyEnemy(e, 100 * wave);
 }
 
 function damagePlayer(amount: number) {
@@ -134,10 +388,10 @@ function damagePlayer(amount: number) {
   damageFlash = 0.8;
   shake = Math.max(shake, 1.2);
   sound.damage();
-  if (armor <= 0) die();
+  if (armor <= 0) die('SHOT DOWN');
 }
 
-function die() {
+function die(reason: string) {
   armor = 0;
   state = 'down';
   downTimer = 3.2;
@@ -147,11 +401,12 @@ function die() {
   sound.explosion();
   missiles.clear('enemy');
   lock.reset();
-  flash('SHOT DOWN', 3);
+  flash(reason, 3);
 }
 
 function respawn() {
   armor = 100;
+  fuel = Math.max(fuel, 50);
   flaresLeft = Math.max(flaresLeft, START_FLARES);
   shield = RESPAWN_SHIELD;
   player.pos.y = Math.max(player.pos.y, 700);
@@ -171,18 +426,26 @@ function respawn() {
 
 function gameOver() {
   state = 'over';
-  enemies.clear();
-  guns.clear();
-  missiles.clear();
-  overScoreEl.textContent = `SCORE ${score}  ·  WAVE ${wave}`;
-  overEl.hidden = false;
+  clearCombat();
+  boss.hide();
+  approach.end();
+  refuel.end();
+  afterFn = null;
+  if (score > best()) localStorage.setItem(BEST_KEY, String(score));
+  showBest();
+  overScoreEl.textContent = `SCORE ${score}`;
+  showOverlay(overEl);
   sound.tones(0, false, false);
 }
 
 const missileEvents = {
-  killEnemy: (e: Enemy) => {
+  hitEnemy: (e: Enemy) => {
     hitMarker = 0.35;
-    destroyEnemy(e, 150 * wave);
+    if (e.boss) {
+      fx.explode(e.pos.clone().setY(18), e.dir);
+      sound.explosion();
+      damageBoss(loadout.bossDamage);
+    } else destroyEnemy(e, 150 * wave);
   },
   hitPlayer: (m: Missile) => {
     fx.explode(m.pos, player.fwd.clone().multiplyScalar(player.speed));
@@ -191,16 +454,18 @@ const missileEvents = {
   burst: (at: THREE.Vector3) => fx.spark(at),
 };
 
-function enemyTryFire(e: Enemy) {
+function enemyTryFire(e: Enemy, dir?: THREE.Vector3) {
   if (state !== 'flight' || shield > 0) return false;
   if (missiles.activeEnemyMissiles() >= Math.min(3, 1 + Math.floor(wave / 2))) return false;
-  if (!missiles.fireEnemy(e)) return false;
+  if (!missiles.fireEnemy(e, dir)) return false;
   sound.launch();
   return true;
 }
 
-// ---- start / pause ----
-function beginFromGesture() {
+// ---------------------------------------------------------------- overlays and input
+
+/** First tap: unlock audio, go fullscreen and landscape on phones. */
+function wakeFromGesture() {
   sound.unlock();
   const el = document.documentElement;
   if (matchMedia('(pointer: coarse)').matches && el.requestFullscreen && !document.fullscreenElement) {
@@ -208,13 +473,41 @@ function beginFromGesture() {
       .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
       .catch(() => {});
   }
-  startGame();
 }
-titleEl.addEventListener('pointerup', beginFromGesture);
-overEl.addEventListener('pointerup', beginFromGesture);
+
+titleEl.addEventListener('pointerup', () => {
+  wakeFromGesture();
+  showLoadout(true);
+});
+overEl.addEventListener('pointerup', () => {
+  if (!overlayReady(800)) return;
+  wakeFromGesture();
+  showLoadout(true);
+});
+resultsEl.addEventListener('pointerup', () => {
+  if (overlayReady(1200)) leaveResults();
+});
+for (const btn of loadoutEl.querySelectorAll<HTMLButtonElement>('button[data-loadout]')) {
+  btn.addEventListener('pointerup', () => {
+    if (!overlayReady()) return;
+    wakeFromGesture();
+    startMission(LOADOUTS[Number(btn.dataset.loadout)]);
+  });
+}
+
 addEventListener('keydown', (e) => {
-  if ((state === 'title' || state === 'over') && (e.code === 'Enter' || (state === 'title' && e.code === 'Space'))) {
-    beginFromGesture();
+  if (e.repeat) return;
+  const go = e.code === 'Enter' || e.code === 'Space';
+  if (state === 'title' && go) {
+    wakeFromGesture();
+    showLoadout(true);
+  } else if (state === 'over' && go && overlayReady(800)) {
+    showLoadout(true);
+  } else if (state === 'results' && go && overlayReady(1200)) {
+    leaveResults();
+  } else if (state === 'loadout' && /^Digit[123]$/.test(e.code)) {
+    wakeFromGesture();
+    startMission(LOADOUTS[Number(e.code.slice(5)) - 1]);
   } else if (e.code === 'Escape' || e.code === 'KeyP') {
     if (state === 'paused') resume();
     else pause();
@@ -238,8 +531,24 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) pause();
 });
 
-// ---- loop ----
+// Fill the loadout cards from the data.
+{
+  const bars = (n: number) => '▮'.repeat(n) + '<i>' + '▮'.repeat(5 - n) + '</i>';
+  loadoutEl.querySelectorAll<HTMLButtonElement>('button[data-loadout]').forEach((btn) => {
+    const l = LOADOUTS[Number(btn.dataset.loadout)];
+    btn.innerHTML =
+      `<span class="lo-key">${Number(btn.dataset.loadout) + 1}</span>` +
+      `<b>${l.name}</b><small>${l.kind}</small>` +
+      `<span class="lo-count">×${l.count}</span>` +
+      `<span class="lo-bars">RANGE ${bars(l.bars.range)}<br>AGILE ${bars(l.bars.agility)}<br>LOAD&nbsp; ${bars(l.bars.load)}</span>` +
+      `<span class="lo-blurb">${l.blurb}</span>`;
+  });
+}
+
+// ---------------------------------------------------------------- loop
+
 const attract = { x: 0, y: 0, boost: false };
+const drogue = new THREE.Vector3();
 let last = performance.now();
 
 function frame(now: number) {
@@ -253,19 +562,47 @@ function frame(now: number) {
   const wantMissile = input.takeMissile();
   const wantFlare = input.takeFlare();
 
-  if (state === 'title' || state === 'over') {
+  if (afterFn) {
+    afterT -= dt;
+    if (afterT <= 0) {
+      const fn = afterFn;
+      afterFn = null;
+      fn();
+    }
+  }
+
+  if (state === 'title' || state === 'over' || state === 'loadout') {
     // Attract mode: a slow, lazy turn over the ocean.
     attract.x = 0.35 + Math.sin(time * 0.2) * 0.15;
     attract.y = Math.sin(time * 0.3) * 0.15;
     player.update(dt, attract);
+  } else if (state === 'results') {
+    // Parked on deck (or wherever the mission ended) behind the scoreboard.
   } else {
     const flying = state === 'flight';
-    if (flying) player.update(dt, input);
-    enemies.update(dt, player, wave, enemyTryFire);
+    const combat = phase === 'leg' || phase === 'boss';
 
-    if (flying) {
-      lock.update(dt, player, enemies.list);
-      const fired = guns.update(dt, input.fire, player, enemies.list, onGunHit);
+    if (phase === 'tanker') {
+      if (flying) updateRefuel(dt);
+    } else if (phase === 'approach') {
+      if (flying) updateApproach(dt);
+    } else if (flying) {
+      player.update(dt, input);
+      fuel -= dt * FUEL_BURN * (player.boosting ? 2 : 1);
+      if (fuel <= 0) {
+        fuel = 0;
+        die('FLAMEOUT');
+      }
+    }
+
+    if (combat) {
+      enemies.update(dt, player, wave, enemyTryFire);
+      if (phase === 'boss') boss.update(dt, player, enemyTryFire);
+    }
+
+    if (flying && combat) {
+      lock.update(dt, player, targets);
+      const fired = guns.update(dt, input.fire, player, targets, onGunHit);
       if (fired) sound.gun();
 
       if (wantMissile) {
@@ -292,9 +629,9 @@ function frame(now: number) {
         }
       }
     } else {
-      guns.update(dt, false, player, enemies.list, onGunHit);
+      guns.update(dt, false, player, targets, onGunHit);
     }
-    missiles.update(dt, player, flying, enemies.list, missileEvents);
+    missiles.update(dt, player, flying, targets, missileEvents);
     if (missiles.shaken > 0) {
       score += 50 * missiles.shaken * Math.max(1, wave);
       missiles.shaken = 0;
@@ -305,36 +642,39 @@ function frame(now: number) {
       downTimer -= dt;
       deathSpin += dt * 0.9;
       if (downTimer <= 0) {
-        if (lives > 0) respawn();
-        else gameOver();
+        if (lives <= 0) gameOver();
+        else if (phase === 'approach') showResults();
+        else respawn();
       }
     }
 
-    if (state === 'flight' && enemies.aliveCount === 0) {
-      if (nextWaveIn <= 0) {
-        nextWaveIn = 2.5;
-        missilesLeft = Math.min(MAX_MISSILES, missilesLeft + 4);
-        flaresLeft = Math.min(MAX_FLARES, flaresLeft + 2);
-        armor = Math.min(100, armor + 20);
-        flash(`WAVE ${wave} CLEAR · REARMED`);
-      }
-      nextWaveIn -= dt;
-      if (nextWaveIn <= 0) {
-        wave++;
-        enemies.spawnWave(Math.min(2 + wave, 12), player, wave);
-        flash(`WAVE ${wave}`);
-        nextWaveIn = 0;
-      }
-    }
+    if (state === 'flight' && phase === 'leg') updateLeg(dt);
   }
 
+  // Fades for scene cuts.
+  if (fadeDir > 0) {
+    fade = Math.min(1, fade + dt * 2.4);
+    if (fade >= 1) {
+      const fn = fadeThen;
+      fadeThen = null;
+      fadeDir = -1;
+      fn?.();
+    }
+  } else if (fadeDir < 0) {
+    fade = Math.max(0, fade - dt * 1.6);
+    if (fade <= 0) fadeDir = 0;
+  }
+  fadeEl.style.opacity = String(fade);
+
+  const combatHud = state === 'flight' && (phase === 'leg' || phase === 'boss');
   shield = Math.max(0, shield - dt);
   damageFlash = Math.max(0, damageFlash - dt);
-  const threats = state === 'flight' ? missiles.threats() : [];
-  if (state === 'flight') sound.tones(lock.target ? lock.progress : 0, lock.locked, threats.length > 0);
+  const threats = combatHud ? missiles.threats() : [];
+  if (combatHud) sound.tones(lock.target ? lock.progress : 0, lock.locked, threats.length > 0);
   else sound.tones(0, false, false);
   sound.engine(player.speed, player.boosting, state === 'flight');
-  missileBtn.classList.toggle('ready', state === 'flight' && lock.locked);
+  missileBtn.classList.toggle('ready', combatHud && lock.locked);
+  touchEl.classList.toggle('nav', state === 'flight' && !combatHud);
   fx.update(dt);
 
   // Camera = cockpit.
@@ -358,10 +698,19 @@ function frame(now: number) {
   hitMarker = Math.max(0, hitMarker - dt);
   if (state === 'down') {
     hud.drawMessage(message, messageAlpha);
-  } else if (state === 'flight') {
+  } else if (state === 'flight' && phase === 'tanker') {
+    hud.drawRefuel({ camera, refuel, drogue: refuel.drogueWorld(drogue), fuel, score, message, messageAlpha });
+  } else if (state === 'flight' && phase === 'approach') {
+    hud.drawLanding({ camera, approach, player, score, message, messageAlpha });
+  } else if (combatHud) {
+    let bandits = 0;
+    for (const e of enemies.list) if (e.alive) bandits++;
+    const status = phase === 'boss'
+      ? (boss.alive ? `TARGET: DESTROYER  ·  BANDITS ${bandits}` : 'TARGET DESTROYED')
+      : `LEG ${leg + 1}  ·  WAVE ${legWave}/${mission.legs[leg].length}  ·  BANDITS ${bandits}`;
     hud.draw({
-      player, enemies: enemies.list, camera, score, wave, message, messageAlpha, firing: input.fire, hitMarker,
-      lockTarget: state === 'flight' ? lock.target : null,
+      player, enemies: targets, camera, score, status, message, messageAlpha, firing: input.fire, hitMarker,
+      lockTarget: lock.target,
       lockProgress: lock.progress,
       locked: lock.locked,
       threats,
@@ -370,6 +719,9 @@ function frame(now: number) {
       missiles: missilesLeft,
       flares: flaresLeft,
       damageFlash,
+      fuel,
+      lockCone: lock.cone,
+      bossHealth: phase === 'boss' && boss.alive ? boss.e.hp / boss.maxHp : null,
     });
   } else {
     hud.clear();
@@ -379,8 +731,24 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    player, enemies, missiles, lock, fx,
-    get: () => ({ state, score, wave, armor, lives, missilesLeft, flaresLeft, shield }),
+    player, enemies, missiles, lock, fx, boss, refuel, approach, input,
+    get: () => ({ state, phase, score, wave, leg, legWave, armor, fuel, lives, missilesLeft, flaresLeft, shield, kills, refueled, bossSunk, fade }),
     setArmor: (a: number) => (armor = a),
+    setFuel: (f: number) => (fuel = f),
+    killAll: () => enemies.list.forEach((e) => e.alive && destroyEnemy(e, 100 * wave)),
+    hitBoss: (n: number) => damageBoss(n),
+    start: (i = 1) => startMission(LOADOUTS[i]),
+    skipTo: (p: Phase) => {
+      clearCombat();
+      if (p === 'tanker') {
+        leg = 0;
+        legWave = mission.legs[0].length;
+        startRefuel();
+      } else if (p === 'boss') {
+        leg = mission.legs.length - 1;
+        legWave = mission.legs[leg].length;
+        startBoss();
+      } else if (p === 'approach') startApproach();
+    },
   };
 }

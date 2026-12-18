@@ -1,0 +1,282 @@
+import * as THREE from 'three';
+import type { Player } from './player';
+import { CARRIER_HALF_LEN, DECK_HALF_W, DECK_Y, DROGUE, WIRES_Z, makeCarrier, makeTanker } from './props';
+
+type Stick = { x: number; y: number; boost: boolean };
+
+const fwd = new THREE.Vector3();
+const right = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0);
+const tmp = new THREE.Vector3();
+
+function frame(heading: number) {
+  fwd.set(-Math.sin(heading), 0, -Math.cos(heading));
+  right.set(Math.cos(heading), 0, -Math.sin(heading));
+}
+
+/** Slow, smooth turbulence so holding position takes small corrections. */
+function gust(t: number, seed: number) {
+  return Math.sin(t * 0.63 + seed) * 0.6 + Math.sin(t * 1.71 + seed * 2.3) * 0.4;
+}
+
+// ---------------------------------------------------------------- refueling
+
+/**
+ * Formation flying behind the tanker. The stick slides the jet left/right/up/down
+ * relative to the basket while it closes in on its own; keep the basket inside the
+ * ring until the tanks are full.
+ */
+export class Refuel {
+  readonly tanker: THREE.Group;
+  /** Alignment tolerance (metres) to make and keep contact. */
+  static readonly TOL = 3.2;
+  static readonly BREAK = 5.5;
+  static readonly TIME = 45;
+  readonly speed = 185;
+  pos = new THREE.Vector3();
+  heading = 0;
+  ox = 0;
+  oy = 0;
+  oz = 0;
+  contact = false;
+  disconnects = 0;
+  timeLeft = 0;
+  private vx = 0;
+  private vy = 0;
+  private roll = 0;
+  private t = 0;
+
+  constructor(scene: THREE.Scene) {
+    this.tanker = makeTanker();
+    scene.add(this.tanker);
+  }
+
+  /** Off-axis distance from the basket. */
+  get miss() {
+    return Math.hypot(this.ox, this.oy);
+  }
+
+  begin(player: Player) {
+    this.heading = player.heading;
+    frame(this.heading);
+    this.ox = (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10);
+    this.oy = -(8 + Math.random() * 8);
+    this.oz = 140;
+    this.vx = this.vy = this.roll = 0;
+    this.contact = false;
+    this.disconnects = 0;
+    this.timeLeft = Refuel.TIME;
+    // Tanker sits ahead so the player starts at the chosen offset.
+    this.pos.copy(player.pos).setY(THREE.MathUtils.clamp(player.pos.y, 700, 1800));
+    this.pos.addScaledVector(fwd, DROGUE.z + this.oz).addScaledVector(right, -this.ox);
+    this.pos.y -= DROGUE.y + this.oy;
+    this.tanker.visible = true;
+    this.place(player);
+  }
+
+  end() {
+    this.tanker.visible = false;
+  }
+
+  /** Returns fuel added this frame. */
+  update(dt: number, input: Stick, player: Player) {
+    this.t += dt;
+    this.timeLeft -= dt;
+    frame(this.heading);
+    this.pos.addScaledVector(fwd, this.speed * dt);
+    const k = Math.min(1, dt * 2.5);
+    this.vx += (input.x * 10 - this.vx) * k;
+    this.vy += (input.y * 7 - this.vy) * k;
+    this.ox = THREE.MathUtils.clamp(this.ox + (this.vx + gust(this.t, 1) * 1.1) * dt, -60, 60);
+    this.oy = THREE.MathUtils.clamp(this.oy + (this.vy + gust(this.t, 4) * 0.8) * dt, -60, 40);
+    this.roll += (-input.x * 0.25 - this.roll) * Math.min(1, dt * 4);
+
+    let fuel = 0;
+    if (this.contact) {
+      this.oz += (9 - this.oz) * Math.min(1, dt * 3);
+      fuel = 28 * dt;
+      if (this.miss > Refuel.BREAK) {
+        this.contact = false;
+        this.disconnects++;
+        this.oz = 32;
+      }
+    } else {
+      this.oz = Math.max(12, this.oz - (input.boost ? 20 : 10) * dt);
+      if (this.oz <= 12.5 && this.miss < Refuel.TOL) this.contact = true;
+    }
+    this.place(player);
+    return fuel;
+  }
+
+  private place(player: Player) {
+    frame(this.heading);
+    this.tanker.position.copy(this.pos);
+    this.tanker.rotation.set(0, this.heading, 0);
+    // Basket in world space, then the jet behind it at the current offsets.
+    tmp.copy(this.pos).addScaledVector(right, DROGUE.x).addScaledVector(UP, DROGUE.y).addScaledVector(fwd, -DROGUE.z);
+    tmp.addScaledVector(right, this.ox).addScaledVector(UP, this.oy).addScaledVector(fwd, -this.oz);
+    player.setPose(tmp, this.heading, 0, this.roll, this.speed);
+  }
+
+  /** Basket position in world space (for the HUD). */
+  drogueWorld(out: THREE.Vector3) {
+    frame(this.heading);
+    return out.copy(this.pos).addScaledVector(right, DROGUE.x).addScaledVector(UP, DROGUE.y).addScaledVector(fwd, -DROGUE.z);
+  }
+}
+
+// ---------------------------------------------------------------- carrier approach
+
+export type Outcome = 'flying' | 'trap' | 'bolter' | 'crash';
+
+const GLIDE = Math.tan(THREE.MathUtils.degToRad(3.5));
+const STERN_D = CARRIER_HALF_LEN - WIRES_Z; // stern is this far behind the wires
+const BOW_D = -(CARRIER_HALF_LEN + WIRES_Z);
+
+/**
+ * Final approach to the carrier. Speed is set for you; the stick steers the line-up
+ * (left/right) and the glide (up/down). Touch down on the deck near the wires.
+ * `d` is the distance to the wires along the deck, `lat` the line-up error and
+ * `h` the height of the wheels above the deck.
+ */
+export class Approach {
+  readonly carrier: THREE.Mesh;
+  heading = 0;
+  wires = new THREE.Vector3();
+  d = 0;
+  lat = 0;
+  h = 0;
+  vLat = 0;
+  vH = 0;
+  speed = 75;
+  outcome: Outcome = 'flying';
+  reason = '';
+  grade = '';
+  touch = { d: 0, lat: 0, sink: 0 };
+  private roll = 0;
+  private t = 0;
+
+  constructor(scene: THREE.Scene) {
+    this.carrier = makeCarrier();
+    scene.add(this.carrier);
+  }
+
+  static glide(d: number) {
+    return Math.max(0, d) * GLIDE;
+  }
+
+  begin(player: Player) {
+    this.heading = player.heading;
+    frame(this.heading);
+    this.d = 1500;
+    this.lat = (Math.random() < 0.5 ? -1 : 1) * (22 + Math.random() * 18);
+    this.h = Approach.glide(this.d) + 15 + Math.random() * 20;
+    this.vLat = 0;
+    this.vH = -this.speed * GLIDE;
+    this.speed = 75;
+    this.roll = 0;
+    this.t = 0;
+    this.outcome = 'flying';
+    this.reason = this.grade = '';
+    // Wires sit `d` ahead of the player, on the deck.
+    this.wires.copy(player.pos).setY(DECK_Y).addScaledVector(fwd, this.d).addScaledVector(right, -this.lat);
+    this.carrier.position.copy(this.wires).setY(0).addScaledVector(fwd, WIRES_Z);
+    this.carrier.rotation.set(0, this.heading, 0);
+    this.carrier.visible = true;
+    this.place(player);
+  }
+
+  end() {
+    this.carrier.visible = false;
+  }
+
+  update(dt: number, input: Stick, player: Player) {
+    this.t += dt;
+    if (this.outcome === 'flying') {
+      const k = Math.min(1, dt * 1.5);
+      this.vLat += (input.x * 16 - this.vLat) * k;
+      this.vH += (-this.speed * GLIDE + input.y * 8 - this.vH) * k;
+      this.lat += (this.vLat + gust(this.t, 2) * 1.4) * dt;
+      this.h += (this.vH + gust(this.t, 7) * 0.9) * dt;
+      this.d -= this.speed * dt;
+      this.roll += (-input.x * 0.5 - this.roll) * Math.min(1, dt * 4);
+      this.judge();
+    } else if (this.outcome === 'trap') {
+      // Caught a wire: hard stop down the deck.
+      this.speed = Math.max(0, this.speed - 62 * dt);
+      this.d -= this.speed * dt;
+      this.vLat = this.vH = 0;
+      this.roll *= 1 - Math.min(1, dt * 4);
+    } else if (this.outcome === 'bolter') {
+      // Missed the wires: full power and climb away.
+      this.speed = Math.min(150, this.speed + 40 * dt);
+      this.vH += (12 - this.vH) * Math.min(1, dt);
+      this.d -= this.speed * dt;
+      this.h += this.vH * dt;
+      this.roll *= 1 - Math.min(1, dt * 4);
+    }
+    if (this.outcome !== 'crash') this.place(player);
+  }
+
+  private judge() {
+    const onDeckWidth = Math.abs(this.lat) <= DECK_HALF_W;
+    if (this.h <= 0) {
+      if (this.d > STERN_D) {
+        if (Math.abs(this.lat) < DECK_HALF_W + 3) return this.crash('RAMP STRIKE');
+        if (this.h <= -DECK_Y + 2) return this.crash('IN THE WATER');
+        return;
+      }
+      if (!onDeckWidth) {
+        if (this.h <= -DECK_Y + 2) return this.crash('IN THE WATER');
+        return;
+      }
+      const sink = -this.vH;
+      this.touch = { d: this.d, lat: this.lat, sink };
+      if (sink > 13) return this.crash('HARD LANDING');
+      if (this.d < -40) {
+        this.outcome = 'bolter';
+        this.grade = 'BOLTER';
+        this.h = 0.5;
+        return;
+      }
+      this.h = 0;
+      this.outcome = 'trap';
+      // Wires sit across ~40 m of deck, so landing a little long or short is fine.
+      const e = Math.abs(this.d) / 60 + Math.abs(this.lat) / 8 + Math.max(0, sink - 6) / 3;
+      this.grade = e < 0.6 ? 'A' : e < 1.2 ? 'B' : e < 2 ? 'C' : 'D';
+      return;
+    }
+    if (this.d < BOW_D) {
+      this.outcome = 'bolter';
+      this.grade = 'BOLTER';
+    }
+  }
+
+  private crash(reason: string) {
+    this.outcome = 'crash';
+    this.reason = reason;
+    this.grade = 'CRASH';
+  }
+
+  private place(player: Player) {
+    frame(this.heading);
+    tmp.copy(this.wires).addScaledVector(fwd, -this.d).addScaledVector(right, this.lat).addScaledVector(UP, this.h + 3);
+    const sp = Math.max(this.speed, 1);
+    const heading = this.heading - Math.atan2(this.vLat, sp);
+    const pitch = Math.atan2(this.vH, sp) + (this.outcome === 'trap' ? 0.03 : 0.07);
+    player.setPose(tmp, heading, pitch, this.roll, this.speed);
+  }
+
+  /** World point on the ideal glide path `d` metres from the wires, at eye height. */
+  pathPoint(d: number, out: THREE.Vector3) {
+    frame(this.heading);
+    return out.copy(this.wires).addScaledVector(fwd, -d).addScaledVector(UP, Approach.glide(d) + 3);
+  }
+
+  /** Unit vectors of the deck frame (for the HUD's guide gates). */
+  axes(f: THREE.Vector3, r: THREE.Vector3) {
+    frame(this.heading);
+    f.copy(fwd);
+    r.copy(right);
+  }
+}
