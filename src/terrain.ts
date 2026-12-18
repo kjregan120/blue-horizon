@@ -176,6 +176,8 @@ interface Chunk {
 /** Low-poly terrain built in chunks around the camera, finer up close. */
 export class Terrain {
   readonly field = new HeightField();
+  /** How far out to draw; lowered on slow devices. */
+  radius = RADIUS;
   private chunks = new Map<string, Chunk>();
   private mat: THREE.MeshStandardMaterial;
   private group = new THREE.Group();
@@ -228,7 +230,7 @@ export class Terrain {
   update(pos: THREE.Vector3, budget = 3) {
     const pcx = Math.floor(pos.x / CHUNK);
     const pcz = Math.floor(pos.z / CHUNK);
-    const n = Math.ceil(RADIUS / CHUNK);
+    const n = Math.ceil(this.radius / CHUNK);
     const want = new Map<string, number>();
     const todo: { key: string; cx: number; cz: number; segs: number; d: number }[] = [];
     for (let dz = -n; dz <= n; dz++) {
@@ -236,7 +238,7 @@ export class Terrain {
         const cx = pcx + dx;
         const cz = pcz + dz;
         const d = Math.hypot((cx + 0.5) * CHUNK - pos.x, (cz + 0.5) * CHUNK - pos.z);
-        if (d > RADIUS + CHUNK * 0.7) continue;
+        if (d > this.radius + CHUNK * 0.7) continue;
         const segs = LODS.find((l) => d < l.dist)!.segs;
         const key = `${cx},${cz}`;
         want.set(key, segs);

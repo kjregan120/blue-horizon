@@ -16,6 +16,8 @@ export class Enemy {
   timer = 0;
   bank = 0;
   flash = 0;
+  /** Distance flown since the last contrail puff. */
+  trailDist = 0;
   jink = new THREE.Vector3();
   turnRate = 0.7;
   fireCooldown = 5;

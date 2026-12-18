@@ -93,6 +93,6 @@ Each milestone ends in something playable and gets tested **on a real phone** be
 - [x] M4 Missiles + threat: lock-on (0.75 s in an 11° circle), homing missiles, enemy missiles with a BREAK window (hard break started 650–90 m out shakes them), flares (85% decoy), armor 100 / missile hit 40, 3 lives, respawn shield, game over
 - [x] M5 Mission 1 end-to-end: loadout (Needle 24 / Lance 16 / Longbow 10), fuel (0.45%/s, x2 boosting, flameout costs a jet), tanker formation mini-game, destroyer boss (100 HP, SAMs, 3 escorts), carrier approach (3.5° glide, graded A–D), results + local best score
 - [x] Terrain (added 2026-12-18, before M6): generated islands/coast/mountains in low-poly chunks with 3 LODs and skirts (src/terrain.ts); open-water clearings for mission start, destroyer and carrier; look-ahead PULL UP + pull-up assist; scraping costs 30 armor; enemies and the tanker clear ridges
-- [ ] M6 Audio + juice (basic engine/gun/explosion sounds already in)
+- [x] M6 Audio + juice: original step-sequenced score (src/music.ts: title, combat, boss, calm), full effects set, 3-way sound setting; contrails, wreckage, muzzle flash, score popups, boost rush, haptics; outside-view title screen; pause button for phones; automatic quality step-down for slow devices
 - [ ] M7 Missions 2–4
 - [ ] M8 Polish + ship

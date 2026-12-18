@@ -13,7 +13,8 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 | Missile | **MSL** (tap; glows when locked) | F |
 | Flares | **FLARE** (tap) | R |
 | Boost | **BOOST** (hold) | Shift |
-| Pause | Leave the app | Esc / P |
+| Pause | **II** (top right) | Esc / P |
+| Sound: on / effects only / off | Button on the title and pause screens | M |
 
 ## How to fight
 
@@ -32,7 +33,7 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 
 ## Status
 
-Mission 1 plays end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a destroyer boss, carrier landing and a results screen with a saved best score. Coming next: audio and polish, then missions 2–4. See [PLAN.md](PLAN.md).
+Mission 1 plays end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a destroyer boss, carrier landing and a results screen with a saved best score. It has a full synthesized soundtrack and sound effects, and lowers its own picture quality on slow devices. Coming next: missions 2–4. See [PLAN.md](PLAN.md).
 
 ## Develop
 
@@ -42,7 +43,7 @@ npm run dev      # http://127.0.0.1:5191
 npm run build    # typecheck + production build into dist/
 ```
 
-Everything is made in code (models, sky, ocean, clouds, sound): there are no asset files.
+Everything is made in code (models, sky, ocean, clouds, music, sound): there are no asset files.
 
 ## License
 

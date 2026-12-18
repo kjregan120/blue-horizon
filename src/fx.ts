@@ -1,4 +1,25 @@
 import * as THREE from 'three';
+import type { Enemy } from './enemies';
+
+interface Chunk {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  spin: number;
+  size: number;
+  life: number;
+  puff: number;
+}
+const MAX_CHUNKS = 40;
+/** Contrails are only worth drawing this close. */
+const VAPOR_RANGE = 2600;
+const VAPOR_STEP = 2; // metres between puffs
+const tmp = new THREE.Vector3();
+const side = new THREE.Vector3();
+const chunkM = new THREE.Matrix4();
+const chunkQ = new THREE.Quaternion();
+const chunkS = new THREE.Vector3();
+const GONE = new THREE.Matrix4().makeScale(0, 0, 0);
 
 export function radialTexture(stops: [number, string][]) {
   const c = document.createElement('canvas');
@@ -28,6 +49,10 @@ export class Effects {
   private fire: Puff[] = [];
   private smoke: Puff[] = [];
   private trails: Trails;
+  private chunks: Chunk[] = [];
+  private chunkMesh: THREE.InstancedMesh;
+  private muzzle: THREE.Sprite[] = [];
+  private muzzleT = 0;
 
   constructor(scene: THREE.Scene) {
     const fireTex = radialTexture([[0, 'rgba(255,255,220,1)'], [0.25, 'rgba(255,190,80,0.95)'], [0.6, 'rgba(230,80,20,0.5)'], [1, 'rgba(120,20,0,0)']]);
@@ -47,7 +72,113 @@ export class Effects {
     };
     make(this.fire, 48, fireTex, true);
     make(this.smoke, 32, smokeTex, false);
-    this.trails = new Trails(scene, 1400);
+    this.trails = new Trails(scene, 4000);
+
+    this.chunkMesh = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 0.3, 1.6),
+      new THREE.MeshStandardMaterial({ color: '#3a3f46', roughness: 0.8, flatShading: true }),
+      MAX_CHUNKS,
+    );
+    this.chunkMesh.frustumCulled = false;
+    for (let i = 0; i < MAX_CHUNKS; i++) {
+      this.chunks.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Euler(), spin: 0, size: 1, life: 0, puff: 0 });
+      this.chunkMesh.setMatrixAt(i, GONE);
+    }
+    scene.add(this.chunkMesh);
+
+    for (let i = 0; i < 2; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: fireTex, transparent: true, depthWrite: false, depthTest: false, fog: false, blending: THREE.AdditiveBlending,
+      }));
+      s.visible = false;
+      s.renderOrder = 9;
+      scene.add(s);
+      this.muzzle.push(s);
+    }
+  }
+
+  /** The guns fired this frame. */
+  gunFlash() {
+    this.muzzleT = 0.045;
+  }
+
+  /** Keep the muzzle flashes pinned to the wing guns; call after the jet has moved. */
+  placeMuzzle(pos: THREE.Vector3, right: THREE.Vector3, up: THREE.Vector3, fwd: THREE.Vector3, dt: number) {
+    this.muzzleT -= dt;
+    this.muzzle.forEach((s, i) => {
+      s.visible = this.muzzleT > 0;
+      if (!s.visible) return;
+      s.position.copy(pos).addScaledVector(right, i ? 3.2 : -3.2).addScaledVector(up, -1.8).addScaledVector(fwd, 6);
+      s.scale.setScalar(0.35 + Math.random() * 0.4);
+      s.material.rotation = Math.random() * 6.3;
+    });
+  }
+
+  /** Wingtip vapor in hard turns, and smoke from a bandit that's nearly done. */
+  vapor(enemies: Enemy[], viewer: THREE.Vector3, dt: number) {
+    for (const e of enemies) {
+      if (!e.alive || e.boss) continue;
+      if (e.pos.distanceToSquared(viewer) > VAPOR_RANGE * VAPOR_RANGE) continue;
+      const turning = Math.abs(e.bank) > 0.3;
+      const hurt = e.hp <= 2;
+      if (!turning && !hurt) continue;
+      if (turning) this.wingtips(e.pos, side.set(1, 0, 0).applyQuaternion(e.mesh.quaternion), e.dir, e.speed * dt);
+      e.trailDist += e.speed * dt;
+      if (!hurt || e.trailDist < 6) continue;
+      e.trailDist %= 6;
+      this.trails.emit(tmp.copy(e.pos).addScaledVector(e.dir, -8), 1.6, 3, 13);
+    }
+  }
+
+  /** Fill in the stretch flown this frame, so the trail reads as a ribbon, not dots. */
+  wingtips(pos: THREE.Vector3, right: THREE.Vector3, fwd: THREE.Vector3, moved: number, step = VAPOR_STEP, size = 2.2) {
+    const n = Math.max(1, Math.round(moved / step));
+    for (let i = 0; i < n; i++) {
+      const back = -4 - (moved * i) / n;
+      for (const s of [7.2, -7.2]) {
+        this.trails.emit(tmp.copy(pos).addScaledVector(right, s).addScaledVector(fwd, back), 1.1, size, size * 1.8);
+      }
+    }
+  }
+
+  private shed(pos: THREE.Vector3, carry: THREE.Vector3, n: number, scale: number) {
+    for (const c of this.chunks) {
+      if (n <= 0) return;
+      if (c.life > 0) continue;
+      n--;
+      c.pos.copy(pos);
+      c.vel.randomDirection().multiplyScalar((35 + Math.random() * 45) * scale).addScaledVector(carry, 0.55);
+      c.vel.y += 15;
+      c.rot.set(Math.random() * 6, Math.random() * 6, 0);
+      c.spin = 4 + Math.random() * 10;
+      c.size = (1.2 + Math.random() * 1.8) * scale;
+      c.life = 2.2 + Math.random() * 1.2;
+      c.puff = 0;
+    }
+  }
+
+  private updateChunks(dt: number) {
+    for (let i = 0; i < MAX_CHUNKS; i++) {
+      const c = this.chunks[i];
+      if (c.life <= 0) continue;
+      c.life -= dt;
+      c.vel.y -= 45 * dt;
+      c.pos.addScaledVector(c.vel, dt);
+      c.rot.x += c.spin * dt;
+      c.rot.y += c.spin * 0.6 * dt;
+      if (c.pos.y < 0) {
+        c.life = 0;
+        this.trails.emit(c.pos, 1.2, 6, 26); // splash
+      }
+      c.puff -= dt;
+      if (c.life > 0 && c.puff <= 0) {
+        c.puff = 0.06;
+        this.trails.emit(c.pos, 0.9, 2, 8);
+      }
+      if (c.life > 0) chunkM.compose(c.pos, chunkQ.setFromEuler(c.rot), chunkS.setScalar(c.size));
+      this.chunkMesh.setMatrixAt(i, c.life > 0 ? chunkM : GONE);
+      this.chunkMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /** One puff of missile or flare smoke. */
@@ -68,16 +199,20 @@ export class Effects {
     p.sprite.visible = true;
   }
 
-  explode(pos: THREE.Vector3, carry: THREE.Vector3) {
+  /** scale 1 is a fighter; the ship goes up bigger. */
+  explode(pos: THREE.Vector3, carry: THREE.Vector3, scale = 1) {
     const v = new THREE.Vector3();
+    // A hot white core that pops first, then the fireball, smoke and wreckage.
+    this.emit(this.fire, pos, v.copy(carry).multiplyScalar(0.35), 0.16, 30 * scale, 110 * scale, 1);
+    this.shed(pos, carry, 5, scale);
     for (let i = 0; i < 7; i++) {
-      v.randomDirection().multiplyScalar(25 + Math.random() * 30).addScaledVector(carry, 0.35);
-      this.emit(this.fire, pos, v, 0.7 + Math.random() * 0.5, 8, 45 + Math.random() * 25, 1);
+      v.randomDirection().multiplyScalar((25 + Math.random() * 30) * scale).addScaledVector(carry, 0.35);
+      this.emit(this.fire, pos, v, 0.7 + Math.random() * 0.5, 8 * scale, (45 + Math.random() * 25) * scale, 1);
     }
     for (let i = 0; i < 4; i++) {
       v.randomDirection().multiplyScalar(10).addScaledVector(carry, 0.2);
       v.y += 6;
-      this.emit(this.smoke, pos, v, 2.5 + Math.random(), 20, 90, 0.75);
+      this.emit(this.smoke, pos, v, 2.5 + Math.random(), 20 * scale, 90 * scale, 0.75);
     }
   }
 
@@ -91,6 +226,7 @@ export class Effects {
 
   update(dt: number) {
     this.trails.update(dt);
+    this.updateChunks(dt);
     for (const list of [this.fire, this.smoke]) {
       for (const p of list) {
         if (p.age >= p.life) continue;

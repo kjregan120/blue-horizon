@@ -1,3 +1,12 @@
+import { Music, type TrackName } from './music';
+import { store } from './store';
+
+export type SoundMode = 'all' | 'sfx' | 'off';
+const MODES: SoundMode[] = ['all', 'sfx', 'off'];
+const MODE_KEY = 'blue-horizon-sound';
+const MASTER = 0.9;
+const MUSIC = 0.55;
+
 /** All sound is synthesized with Web Audio: no audio files. */
 export class Sound {
   private ctx: AudioContext | null = null;
@@ -10,6 +19,15 @@ export class Sound {
   private lockGain!: GainNode;
   private warnOsc!: OscillatorNode;
   private warnGain!: GainNode;
+  private windGain!: GainNode;
+  private windFilter!: BiquadFilterNode;
+  private flowGain!: GainNode;
+  private musicGain!: GainNode;
+  private music: Music | null = null;
+  private track: TrackName | null = 'title';
+  private nextPull = 0;
+  private nextFuel = 0;
+  mode: SoundMode = MODES.find((m) => m === store.get(MODE_KEY)) ?? 'all';
 
   /** Must be called from a user gesture (iOS). */
   unlock() {
@@ -21,8 +39,17 @@ export class Sound {
     const ctx = new AC();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = 0.7;
-    this.master.connect(ctx.destination);
+    this.master.gain.value = this.mode === 'off' ? 0 : MASTER;
+    // A limiter keeps explosions, guns and music together from clipping.
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -10;
+    limiter.ratio.value = 8;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.2;
+    this.master.connect(limiter).connect(ctx.destination);
+    this.musicGain = ctx.createGain();
+    this.musicGain.gain.value = this.mode === 'all' ? MUSIC : 0;
+    this.musicGain.connect(this.master);
 
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -67,6 +94,166 @@ export class Sound {
     warnFilter.frequency.value = 2200;
     this.warnOsc.connect(warnFilter).connect(this.warnGain).connect(this.master);
     this.warnOsc.start();
+
+    // Air over the canopy (rises with speed and hard turns) and fuel flowing.
+    const loop = (type: BiquadFilterType, freq: number): [BiquadFilterNode, GainNode] => {
+      const s = ctx.createBufferSource();
+      s.buffer = this.noise;
+      s.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = freq;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      s.connect(f).connect(g).connect(this.master);
+      s.start(0, Math.random());
+      return [f, g];
+    };
+    [this.windFilter, this.windGain] = loop('bandpass', 1600);
+    this.flowGain = loop('bandpass', 700)[1];
+
+    this.music = new Music(ctx, this.musicGain, this.noise);
+    this.music.play(this.track);
+  }
+
+  // ---- music and volume ----
+
+  play(track: TrackName | null) {
+    this.track = track;
+    this.music?.play(track);
+  }
+
+  /** Call every frame. `intense` brings in the full band. */
+  update(intense: boolean) {
+    if (!this.music || this.mode !== 'all' || this.ctx!.state !== 'running') return;
+    this.music.intense = intense;
+    this.music.update();
+  }
+
+  /** Everything -> effects only -> silent -> everything. */
+  cycleMode() {
+    this.mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
+    store.set(MODE_KEY, this.mode);
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.master.gain.setTargetAtTime(this.mode === 'off' ? 0 : MASTER, t, 0.03);
+    this.musicGain.gain.cancelScheduledValues(t);
+    this.musicGain.gain.setTargetAtTime(this.mode === 'all' ? MUSIC : 0, t, 0.05);
+  }
+
+  /** Dip the music for a moment so a big bang reads. */
+  private duck() {
+    if (!this.ctx || this.mode !== 'all') return;
+    const t = this.ctx.currentTime;
+    const g = this.musicGain.gain;
+    g.cancelScheduledValues(t);
+    g.setTargetAtTime(MUSIC * 0.4, t, 0.02);
+    g.setTargetAtTime(MUSIC, t + 0.25, 0.35);
+  }
+
+  // ---- one-shots ----
+
+  private note(f0: number, f1: number, dur: number, vol: number, type: OscillatorType = 'triangle', delay = 0) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(this.master);
+    o.start(t);
+    o.stop(t + dur + 0.02);
+  }
+
+  private notes(list: number[], gap: number, dur: number, vol: number) {
+    list.forEach((f, i) => this.note(f, f, dur, vol, 'triangle', i * gap));
+  }
+
+  ui() {
+    this.note(660, 990, 0.09, 0.16);
+  }
+  empty() {
+    this.note(190, 150, 0.1, 0.16, 'square');
+  }
+  waveStart() {
+    this.notes([523, 523, 784], 0.11, 0.16, 0.14);
+  }
+  success() {
+    this.notes([523, 659, 784, 1047], 0.09, 0.3, 0.15);
+  }
+  fanfare() {
+    this.notes([392, 523, 659, 784, 659, 1047], 0.14, 0.5, 0.2);
+  }
+  failed() {
+    this.notes([392, 330, 262, 196], 0.2, 0.5, 0.16);
+  }
+  /** Fuel probe locking into the basket. */
+  clunk() {
+    this.note(170, 60, 0.16, 0.5, 'square');
+    this.burst(0.08, 1800, 'bandpass', 0.35);
+  }
+  /** Tyres and hook on the deck, then the wire paying out. */
+  trap() {
+    this.note(110, 38, 0.35, 0.8, 'sine');
+    this.burst(0.35, 700, 'lowpass', 0.8);
+    this.burst(1.3, 2600, 'bandpass', 0.22, 6);
+  }
+  /** A jet streaking past. pan: -1 left .. 1 right. */
+  flyby(pan: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 1.2;
+    f.frequency.setValueAtTime(1900, t);
+    f.frequency.exponentialRampToValueAtTime(280, t + 0.8);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.05, t);
+    g.gain.linearRampToValueAtTime(0.75, t + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 1);
+    src.connect(f).connect(g);
+    if (ctx.createStereoPanner) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.9, Math.min(0.9, pan));
+      g.connect(p).connect(this.master);
+    } else g.connect(this.master);
+    src.start(t, Math.random());
+    src.stop(t + 1.05);
+  }
+
+  /** Spoken-style cockpit warnings, most urgent first: ground, then fuel. */
+  cautions(pullUp: boolean, lowFuel: boolean) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    if (pullUp && t >= this.nextPull) {
+      this.nextPull = t + 0.55;
+      this.note(420, 900, 0.2, 0.13, 'square');
+    }
+    if (lowFuel && !pullUp && t >= this.nextFuel) {
+      this.nextFuel = t + 3;
+      this.notes([740, 554], 0.16, 0.16, 0.13);
+    }
+  }
+
+  /** strain 0..1: how hard the jet is turning. */
+  wind(speed: number, strain: number, on: boolean) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.windGain.gain.setTargetAtTime(on ? 0.02 + 0.00012 * speed + strain * 0.1 : 0, t, 0.15);
+    this.windFilter.frequency.setTargetAtTime(900 + speed * 2.5 + strain * 900, t, 0.2);
+  }
+
+  fuelFlow(on: boolean) {
+    if (this.ctx) this.flowGain.gain.setTargetAtTime(on ? 0.12 : 0, this.ctx.currentTime, 0.1);
   }
 
   /** lock: 0 none, 0..1 locking (beeps), 1 locked (steady). warning: missile inbound. */
@@ -162,8 +349,12 @@ export class Sound {
     this.burst(0.05, 3000, 'highpass', 0.12);
   }
 
-  explosion() {
-    this.burst(1.4, 500, 'lowpass', 0.9);
-    this.burst(0.4, 1800, 'bandpass', 0.3);
+  /** Far-off blasts are quieter and duller. */
+  explosion(dist = 0, big = false) {
+    const near = 1 / (1 + dist / 900);
+    this.burst(big ? 2.6 : 1.4, 160 + 420 * near, 'lowpass', 0.25 + 0.75 * near);
+    this.burst(0.4, 1800, 'bandpass', 0.35 * near * near);
+    if (near > 0.35) this.note(90, 28, big ? 1.2 : 0.6, 0.6 * near, 'sine');
+    if (near > 0.5 || big) this.duck();
   }
 }

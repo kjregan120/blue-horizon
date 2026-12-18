@@ -112,7 +112,7 @@ export class Player {
 }
 
 /** Low-poly jet, nose along -Z, about 15 m long. Built in code: no model files. */
-export function makeJetGeometry(): THREE.BufferGeometry {
+export function makeJetGeometry(finColor = '#b3403a'): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const add = (g: THREE.BufferGeometry, color: THREE.ColorRepresentation) => parts.push(colorize(g, color));
 
@@ -166,7 +166,7 @@ export function makeJetGeometry(): THREE.BufferGeometry {
   const fin = new THREE.ExtrudeGeometry(finShape, { depth: 0.18, bevelEnabled: false });
   fin.rotateY(-Math.PI / 2);
   fin.translate(0.09, 0.6, 2.0);
-  add(fin, '#b3403a');
+  add(fin, finColor);
 
   const nozzle = new THREE.CylinderGeometry(0.85, 0.7, 1.2, 8, 1, true);
   nozzle.rotateX(Math.PI / 2);

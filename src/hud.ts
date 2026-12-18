@@ -34,7 +34,20 @@ export interface HudState {
   lockCone: number; // radians
   /** Boss health 0..1, or null when there is no boss. */
   bossHealth: number | null;
+  /** Boost speed lines, 0..1. */
+  rush: number;
+  /** White flash from a close explosion, 0..1. */
+  glare: number;
+  popups: Popup[];
 }
+
+/** Points floating up from where they were earned. */
+export interface Popup {
+  pos: THREE.Vector3;
+  text: string;
+  age: number;
+}
+export const POPUP_LIFE = 1.4;
 
 export interface RefuelHud {
   camera: THREE.PerspectiveCamera;
@@ -135,6 +148,25 @@ export class Hud {
     ctx.shadowColor = 'rgba(0,30,10,0.6)';
     ctx.shadowBlur = 3;
     return u;
+  }
+
+  /** Streaks racing outward at the edges of the view. */
+  private speedLines(amount: number) {
+    const { ctx, w, h } = this;
+    const R = Math.hypot(w, h) / 2;
+    const t = performance.now() / 1000;
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 26; i++) {
+      const phase = (t * 1.9 + i * 0.618) % 1;
+      const a = i * 2.399 + Math.floor(t * 1.9 + i * 0.618) * 1.7;
+      const r0 = R * (0.5 + phase * 0.55);
+      const r1 = r0 + R * 0.13 * (0.4 + phase);
+      ctx.strokeStyle = `rgba(235,246,255,${0.4 * amount * phase})`;
+      ctx.beginPath();
+      ctx.moveTo(w / 2 + Math.cos(a) * r0, h / 2 + Math.sin(a) * r0);
+      ctx.lineTo(w / 2 + Math.cos(a) * r1, h / 2 + Math.sin(a) * r1);
+      ctx.stroke();
+    }
   }
 
   /** Air-to-air refueling: line the basket up in the ring and hold it there. */
@@ -354,6 +386,11 @@ export class Hud {
     const f = (h / 2) / Math.tan(THREE.MathUtils.degToRad(s.camera.fov / 2));
 
     ctx.clearRect(0, 0, w, h);
+    if (s.glare > 0) {
+      ctx.fillStyle = `rgba(255,240,215,${Math.min(0.35, s.glare)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+    if (s.rush > 0.02) this.speedLines(s.rush);
     if (s.damageFlash > 0) {
       const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.7);
       g.addColorStop(0, 'rgba(255,0,0,0)');
@@ -699,6 +736,19 @@ export class Hud {
       }
       ctx.restore();
     }
+
+    // ---- points earned ----
+    ctx.textAlign = 'center';
+    for (const pop of s.popups) {
+      const at = this.toScreen(pop.pos, s.camera);
+      if (!at.front) continue;
+      const k = pop.age / POPUP_LIFE;
+      ctx.globalAlpha = Math.min(1, 2 * (1 - k));
+      ctx.fillStyle = '#ffe9a8';
+      ctx.font = `bold ${Math.round((15 + 7 * Math.max(0, 1 - pop.age * 6)) * u)}px ui-monospace, monospace`;
+      ctx.fillText(pop.text, at.x, at.y - (18 + 34 * k) * u);
+    }
+    ctx.globalAlpha = 1;
 
     // ---- warnings and messages ----
     if (s.threats.length) {
