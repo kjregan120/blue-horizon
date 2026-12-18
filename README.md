@@ -29,11 +29,11 @@ Tilt needs the motion sensor. A site that embeds the game in an `<iframe>` has t
 
 ## The mission
 
-1. **Pick your missiles:** NEEDLE (24, short range, quick lock), LANCE (16, all-rounder) or LONGBOW (10, long range, hits the boss hardest).
+1. **Pick your missiles:** NEEDLE (40, short range, quick lock), LANCE (28, all-rounder) or LONGBOW (18, long range, hits the boss hardest).
 2. **Clear the waves.** Watch the FUEL bar: boost burns it twice as fast, and running dry costs a jet.
-3. **Meet the tanker:** steer the orange basket into the ring and hold it there until the tanks are full. Boost closes the gap faster.
+3. **Meet the tanker:** steer the orange basket into the ring and hold it there until the tanks are full. You also get up to half a load of missiles back. Boost closes the gap faster.
 4. **Clear the second leg, then destroy the mission's big target.** It fires missiles back; its health bar is top-right.
-5. **Land on the carrier:** keep the GLIDE ball on its line and the LINE-UP marker centred, and touch down near the wires. Graded A–D; landing short, off the deck or too hard is a crash.
+5. **Land on the carrier:** speed is automatic. Put the circle in the next box (arrows show which way to push; the box turns green when you're on course) and follow the boxes down to the bright patch on the deck. On Easy and Normal, let go of the stick once you're on the path and the jet holds it. Miss the deck and you go around; crash and you lose a jet, then try again. Graded A–D.
 
 ## The campaign
 
@@ -58,6 +58,7 @@ Pick it next to the mission number (or with the up/down arrows). It stays the sa
 | Target's health | 75% | 100% | 130% |
 | Lock-on, fuel, wind | Kinder | Standard | Harsher |
 | Pull-up help near the ground | Strong | Light | None |
+| Landing help | Lands itself if you let go | Holds the path once you're on it | None |
 | Score | x0.5 | x1 | x1.5 |
 
 ## Status

@@ -220,6 +220,11 @@ export class Effects {
     this.trails.setViewport(heightPx, fovDeg);
   }
 
+  /** A cannon round bursting, big enough to see from where it was fired. */
+  flak(pos: THREE.Vector3) {
+    this.emit(this.fire, pos, new THREE.Vector3(), 0.16, 10, 30, 0.9);
+  }
+
   spark(pos: THREE.Vector3) {
     this.emit(this.fire, pos, new THREE.Vector3(), 0.18, 6, 14, 0.9);
   }

@@ -156,6 +156,13 @@ export class Approach {
   reason = '';
   grade = '';
   touch = { d: 0, lat: 0, sink: 0 };
+  /** Boxes to fly through, as distances to the wires, far to near. */
+  static readonly GATES = [1600, 1440, 1280, 1120, 960, 820, 680, 540, 400, 270, 150];
+  /** Index of the next box; GATES.length once they're all behind you. */
+  gate = 0;
+  /** Difficulty: how firmly the jet settles onto the path when you let go of the stick (0 = not at all). */
+  guide = 0.5;
+  private overDeck = false;
   private roll = 0;
   private t = 0;
 
@@ -168,13 +175,26 @@ export class Approach {
     return Math.max(0, d) * GLIDE;
   }
 
+  /** Half-width and half-height of a box. Far ones are bigger. Any path through them all reaches the deck. */
+  static gateSize(d: number): [number, number] {
+    return [10 + d * 0.011, 5 + d * 0.0075];
+  }
+
+  /** Where the jet is heading: its offset from the path's centre when it gets to `dk`. */
+  missAt(dk: number) {
+    const t = Math.max(0, this.d - dk) / Math.max(this.speed, 1);
+    return { x: this.lat + this.vLat * t, y: this.h + this.vH * t - Approach.glide(dk) };
+  }
+
   /** Multiplies the gusts. */
   wind = 1;
 
   begin(player: Player) {
     this.heading = player.heading;
     frame(this.heading);
-    this.d = 1500;
+    this.d = 1800;
+    this.gate = 0;
+    this.overDeck = false;
     this.lat = (Math.random() < 0.5 ? -1 : 1) * (22 + Math.random() * 18);
     this.h = Approach.glide(this.d) + 15 + Math.random() * 20;
     this.vLat = 0;
@@ -200,12 +220,27 @@ export class Approach {
     this.t += dt;
     if (this.outcome === 'flying') {
       const k = Math.min(1, dt * 1.5);
-      this.vLat += (input.x * 16 - this.vLat) * k;
-      this.vH += (-this.speed * GLIDE + input.y * 8 - this.vH) * k;
+      let side = input.x * 16;
+      let climb = input.y * 8;
+      // Hands off near the path: ease onto it and hold it. Easy does this from anywhere.
+      const err = this.h - Approach.glide(this.d);
+      const [gw, gh] = Approach.gateSize(this.d);
+      if (this.guide >= 1 || (Math.abs(this.lat) < gw && Math.abs(err) < gh)) {
+        if (Math.abs(input.x) < 0.05) side = THREE.MathUtils.clamp(-this.lat * 0.35, -9, 9) * this.guide;
+        if (Math.abs(input.y) < 0.05) climb = THREE.MathUtils.clamp(-err * 0.35, -4, 4) * this.guide;
+      }
+      this.vLat += (side - this.vLat) * k;
+      const wantV = -this.speed * GLIDE + climb;
+      if (this.d < STERN_D && Math.abs(this.lat) <= DECK_HALF_W && input.y < 0.5) {
+        // Over the deck: settle onto it before it runs out. Pulling up hard still waves off.
+        const sink = this.h / (Math.max(8, this.d + 25) / this.speed);
+        this.vH += (Math.min(wantV, -Math.min(11, sink)) - this.vH) * Math.min(1, dt * 7);
+      } else this.vH += (wantV - this.vH) * k;
       this.lat += (this.vLat + gust(this.t, 2) * 1.4 * this.wind) * dt;
       this.h += (this.vH + gust(this.t, 7) * 0.9 * this.wind) * dt;
       this.d -= this.speed * dt;
       this.roll += (-input.x * 0.5 - this.roll) * Math.min(1, dt * 4);
+      while (this.gate < Approach.GATES.length && this.d < Approach.GATES[this.gate]) this.gate++;
       this.judge();
     } else if (this.outcome === 'trap') {
       // Caught a wire: hard stop down the deck.
@@ -226,19 +261,26 @@ export class Approach {
 
   private judge() {
     const onDeckWidth = Math.abs(this.lat) <= DECK_HALF_W;
+    if (this.h <= -DECK_Y + 2 && (this.d > STERN_D || !onDeckWidth)) return this.crash('TOO LOW · IN THE WATER');
+    if (this.d > STERN_D) return;
+    if (this.d < BOW_D || (this.d < -40 && !onDeckWidth)) {
+      // Off the end, or flying past alongside.
+      this.outcome = 'bolter';
+      this.grade = 'BOLTER';
+      this.h = Math.max(this.h, 0.5);
+      return;
+    }
+    if (!this.overDeck) {
+      // Crossing the stern. A little low still scrapes aboard; well below deck height doesn't.
+      this.overDeck = true;
+      if (onDeckWidth && this.h < -6) return this.crash('TOO LOW · HIT THE STERN');
+      if (onDeckWidth) this.h = Math.max(this.h, 0);
+    }
     if (this.h <= 0) {
-      if (this.d > STERN_D) {
-        if (Math.abs(this.lat) < DECK_HALF_W + 3) return this.crash('RAMP STRIKE');
-        if (this.h <= -DECK_Y + 2) return this.crash('IN THE WATER');
-        return;
-      }
-      if (!onDeckWidth) {
-        if (this.h <= -DECK_Y + 2) return this.crash('IN THE WATER');
-        return;
-      }
+      if (!onDeckWidth) return;
       const sink = -this.vH;
       this.touch = { d: this.d, lat: this.lat, sink };
-      if (sink > 13) return this.crash('HARD LANDING');
+      if (sink > 13) return this.crash('CAME DOWN TOO HARD');
       if (this.d < -40) {
         this.outcome = 'bolter';
         this.grade = 'BOLTER';
@@ -251,10 +293,6 @@ export class Approach {
       const e = Math.abs(this.d) / 60 + Math.abs(this.lat) / 8 + Math.max(0, sink - 6) / 3;
       this.grade = e < 0.6 ? 'A' : e < 1.2 ? 'B' : e < 2 ? 'C' : 'D';
       return;
-    }
-    if (this.d < BOW_D) {
-      this.outcome = 'bolter';
-      this.grade = 'BOLTER';
     }
   }
 

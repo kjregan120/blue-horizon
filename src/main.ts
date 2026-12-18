@@ -4,7 +4,7 @@ import { Input } from './input';
 import { World } from './world';
 import { Player, makeJetGeometry } from './player';
 import { Enemies, TYPES, type Enemy, type Kind } from './enemies';
-import { Guns } from './weapons';
+import { GUN_DAMAGE, Guns } from './weapons';
 import { Effects, radialTexture } from './fx';
 import { Hud, POPUP_LIFE, readSafeArea, type Popup } from './hud';
 import { Sound } from './audio';
@@ -288,6 +288,7 @@ function applyMission(index: number) {
   player.reset();
   terrain.update(player.pos, Infinity);
   refuel.wind = approach.wind = mission.wind * level.wind;
+  approach.guide = level.guide;
   $('lo-mission').textContent = `MISSION ${index + 1} · ${mission.name} · ${level.label}`;
   $('lo-brief').textContent = mission.briefing;
   missionBtns.forEach((b, i) => {
@@ -432,7 +433,8 @@ function updateRefuel(dt: number) {
   if (fuel >= 100) {
     refueled = true;
     sound.success();
-    flash(`TANKS FULL  +${award(REFUEL_BONUS)}`, 2.5);
+    missilesLeft = Math.min(loadout.count, missilesLeft + Math.ceil(loadout.count / 2));
+    flash(`FUEL AND MISSILES LOADED  +${award(REFUEL_BONUS)}`, 2.5);
     later(1.8, () => cut(endRefuel));
   } else if (refuel.timeLeft <= 0) {
     flash('TANKER LEAVING · PRESS ON', 2.5);
@@ -548,27 +550,35 @@ function startApproach() {
   sound.play('calm');
   approach.begin(player);
   // Open sea around the carrier and the whole approach path.
-  const mid = approach.pathPoint(600, new THREE.Vector3());
-  terrain.addClearing(mid.x, mid.z, 1800);
+  const mid = approach.pathPoint(800, new THREE.Vector3());
+  terrain.addClearing(mid.x, mid.z, 2400);
   terrain.update(player.pos, Infinity);
-  flash('CARRIER IN SIGHT · CALL THE BALL', 3);
+  flash('LAND ON THE CARRIER', 3);
 }
 
 function updateApproach(dt: number) {
   const before = approach.outcome;
+  const gate = approach.gate;
   approach.update(dt, input, player);
+  if (approach.gate !== gate) {
+    const [w, h] = Approach.gateSize(approach.d);
+    if (Math.abs(approach.lat) < w && Math.abs(approach.h - Approach.glide(approach.d)) < h) sound.gate(gate);
+  }
   if (before !== 'flying' || approach.outcome === 'flying') return;
   if (approach.outcome === 'crash') {
     die(approach.reason, true);
     return;
   }
   if (approach.outcome === 'trap') {
-    flash(`TRAPPED · GRADE ${approach.grade}`, 3);
+    flash(`LANDED · GRADE ${approach.grade}`, 3);
     shake = 0.8;
     sound.trap();
     buzzPhone(150);
-  } else flash('BOLTER · NO WIRE', 3);
-  later(3, showResults);
+    later(3, showResults);
+  } else {
+    flash('MISSED THE DECK · GO AROUND', 3);
+    later(2.2, () => cut(startApproach));
+  }
 }
 
 function showResults() {
@@ -645,8 +655,8 @@ function onGunHit(e: Enemy, at: THREE.Vector3) {
   hitMarker = 0.25;
   fx.spark(at);
   sound.hit();
-  if (e.boss) damageBoss(1);
-  else if (--e.hp <= 0) destroyEnemy(e, worth(e, 100));
+  if (e.boss) damageBoss(GUN_DAMAGE);
+  else if ((e.hp -= GUN_DAMAGE) <= 0) destroyEnemy(e, worth(e, 100));
 }
 
 function damagePlayer(amount: number) {
@@ -793,6 +803,7 @@ soundBtns.forEach((b) => onPress(b, () => {
 }));
 missionBtns.forEach((b, i) => onPress(b, () => pickMission(i)));
 for (const b of levelBtns) onPress(b, () => pickDifficulty(b.dataset.value as DifficultyName));
+guns.onBurst = (at) => fx.flak(at);
 world.storm.onThunder = (near) => sound.thunder(near);
 
 // Settings and the score table open on top of the title or pause screen.
@@ -1081,7 +1092,6 @@ function frame(now: number) {
       lock.update(dt, player, targets);
       const fired = guns.update(dt, input.fire, player, targets, onGunHit);
       if (fired) {
-        sound.gun();
         fx.gunFlash();
         shake = Math.max(shake, 0.12);
       }
@@ -1157,7 +1167,15 @@ function frame(now: number) {
       }
       if (downTimer <= 0) {
         if (lives <= 0) gameOver();
-        else if (phase === 'approach') showResults();
+        else if (phase === 'approach') {
+          // Another jet, another try.
+          state = 'flight';
+          armor = fuel = 100;
+          fade = 1;
+          fadeDir = -1;
+          startApproach();
+          flash(`${lives === 1 ? 'LAST JET' : `${lives} JETS LEFT`} · TRY AGAIN`, 3);
+        }
         else respawn();
       }
     }
@@ -1186,6 +1204,7 @@ function frame(now: number) {
   const threats = combatHud ? missiles.threats() : [];
   if (combatHud) sound.tones(lock.target ? lock.progress : 0, lock.locked, threats.length > 0);
   else sound.tones(0, false, false);
+  sound.gun(combatHud && input.fire);
   sound.engine(player.speed, player.boosting, state === 'flight');
   sound.wind(player.speed, Math.min(1, Math.abs(Math.sin(player.roll)) * (player.pulling ? 1 : 0.4)), state === 'flight');
   sound.rain(world.mood.storm && (state === 'flight' || state === 'down'));

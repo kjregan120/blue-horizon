@@ -265,113 +265,146 @@ export class Hud {
     const a = s.approach;
     const cam = s.camera;
 
-    // Gates along the ideal glide path.
     const fA = new THREE.Vector3();
     const rA = new THREE.Vector3();
     a.axes(fA, rA);
-    if (a.outcome === 'flying') {
-      for (let k = 0; k < 6; k++) {
-        const dk = a.d - 90 - 110 * k;
-        if (dk < -10) break;
-        a.pathPoint(dk, rel);
-        const pts: { x: number; y: number }[] = [];
-        let ok = true;
-        for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-          const q = this.toScreen(v.copy(rel).addScaledVector(rA, sx * 9).add(new THREE.Vector3(0, sy * 5, 0)), cam);
-          if (!q.front) ok = false;
-          pts.push(q);
+    const flying = a.outcome === 'flying';
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 160);
+    const font = (px: number) => `bold ${Math.round(px * u)}px ui-monospace, monospace`;
+    /** Corners of a shape on screen, or null if any is behind you. */
+    const outline = (corners: THREE.Vector3[]) => {
+      const pts = corners.map((c) => this.toScreen(c, cam));
+      if (pts.some((p) => !p.front)) return null;
+      ctx.beginPath();
+      pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      return pts;
+    };
+
+    const gates = Approach.GATES;
+    const last = a.gate >= gates.length;
+    const goal = last ? 10 : gates[a.gate];
+    const miss = a.missAt(goal);
+    const [gw, gh] = last ? [14, 5] : Approach.gateSize(goal);
+    const onTrack = Math.abs(miss.x) < gw * 0.9 && Math.abs(miss.y) < gh * 0.9;
+
+    if (flying) {
+      // Landing zone: a bright patch painted on the deck.
+      const spot = (d: number, side: number) =>
+        new THREE.Vector3().copy(a.wires).addScaledVector(fA, -d).addScaledVector(rA, side).add(new THREE.Vector3(0, 0.3, 0));
+      const near = Math.min(54, a.d - 8);
+      if (near > -36) {
+        const zone = outline([spot(near, -14), spot(near, 14), spot(-38, 14), spot(-38, -14)]);
+        if (zone) {
+          ctx.save();
+          ctx.globalAlpha = 0.25 + 0.3 * pulse;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 2.5 * u;
+          ctx.stroke();
+          if (a.d < 330) {
+            const top = Math.min(...zone.map((p) => p.y));
+            const x = (zone[0].x + zone[1].x) / 2;
+            ctx.font = font(13);
+            ctx.textAlign = 'center';
+            ctx.fillText('LAND HERE', x, top - 30 * u);
+            ctx.beginPath();
+            ctx.moveTo(x - 8 * u, top - 20 * u);
+            ctx.lineTo(x + 8 * u, top - 20 * u);
+            ctx.lineTo(x, top - 7 * u);
+            ctx.fill();
+          }
+          ctx.restore();
         }
-        if (!ok) continue;
+      }
+
+      // The boxes: the next one is bold, green if you're on course for it.
+      for (let i = Math.min(gates.length, a.gate + 4) - 1; i >= a.gate; i--) {
+        const [hw, hh] = Approach.gateSize(gates[i]);
+        a.pathPoint(gates[i], rel);
+        const at = rel.clone();
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) =>
+          at.clone().addScaledVector(rA, sx * hw).add(new THREE.Vector3(0, sy * hh, 0)));
+        if (!outline(corners)) continue;
         ctx.save();
-        ctx.strokeStyle = k === 0 ? GREEN : GREEN_DIM;
-        ctx.globalAlpha = 1 - k * 0.13;
-        ctx.beginPath();
-        pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-        ctx.closePath();
+        if (i === a.gate) {
+          ctx.strokeStyle = ctx.fillStyle = onTrack ? GREEN : AMBER;
+          ctx.lineWidth = 4 * u;
+          ctx.globalAlpha = 0.13;
+          ctx.fill();
+        } else ctx.lineWidth = 1.5 * u;
+        ctx.globalAlpha = i === a.gate ? 1 : 0.5 - (i - a.gate) * 0.1;
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // Flight path marker.
-    ctx.beginPath();
-    ctx.arc(cx, cy, 6 * u, 0, Math.PI * 2);
-    ctx.moveTo(cx - 18 * u, cy);
-    ctx.lineTo(cx - 6 * u, cy);
-    ctx.moveTo(cx + 6 * u, cy);
-    ctx.lineTo(cx + 18 * u, cy);
-    ctx.moveTo(cx, cy - 6 * u);
-    ctx.lineTo(cx, cy - 13 * u);
-    ctx.stroke();
-
-    // Glide-slope ball (right of centre): ball above the line = high.
-    const err = a.h - Approach.glide(a.d);
-    const gx = cx + 120 * u;
-    const span = 50 * u;
-    ctx.strokeStyle = GREEN_DIM;
-    ctx.beginPath();
-    ctx.moveTo(gx, cy - span);
-    ctx.lineTo(gx, cy + span);
-    for (const t of [-1, -0.5, 0.5, 1]) {
-      ctx.moveTo(gx - 4 * u, cy + t * span);
-      ctx.lineTo(gx + 4 * u, cy + t * span);
+    // Where the jet is really going (not where the nose points).
+    rel.copy(cam.position).addScaledVector(fA, 400).addScaledVector(rA, (a.vLat / Math.max(a.speed, 1)) * 400);
+    rel.y += (a.vH / Math.max(a.speed, 1)) * 400;
+    const m = this.toScreen(rel, cam);
+    if (m.front) {
+      ctx.save();
+      ctx.strokeStyle = flying && !onTrack ? AMBER : GREEN;
+      ctx.lineWidth = 2.5 * u;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, 8 * u, 0, Math.PI * 2);
+      ctx.moveTo(m.x - 24 * u, m.y);
+      ctx.lineTo(m.x - 8 * u, m.y);
+      ctx.moveTo(m.x + 8 * u, m.y);
+      ctx.lineTo(m.x + 24 * u, m.y);
+      ctx.moveTo(m.x, m.y - 8 * u);
+      ctx.lineTo(m.x, m.y - 16 * u);
+      ctx.stroke();
+      ctx.restore();
     }
-    ctx.stroke();
-    ctx.strokeStyle = GREEN;
-    ctx.beginPath();
-    ctx.moveTo(gx - 14 * u, cy);
-    ctx.lineTo(gx + 14 * u, cy);
-    ctx.stroke();
-    const gb = THREE.MathUtils.clamp(err / 20, -1, 1);
-    ctx.fillStyle = Math.abs(err) < 4 ? GREEN : Math.abs(err) < 10 ? AMBER : RED;
-    ctx.beginPath();
-    ctx.arc(gx, cy - gb * span, 6 * u, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = GREEN;
-    ctx.font = `${Math.round(8 * u)}px ui-monospace, monospace`;
-    ctx.textAlign = 'center';
-    ctx.fillText('GLIDE', gx, cy + span + 10 * u);
 
-    // Line-up bar (below centre): marker right of centre = you're right of the deck.
-    const ly = cy + 72 * u;
-    const lw = 70 * u;
-    ctx.strokeStyle = GREEN_DIM;
-    ctx.beginPath();
-    ctx.moveTo(cx - lw, ly);
-    ctx.lineTo(cx + lw, ly);
-    ctx.moveTo(cx, ly - 8 * u);
-    ctx.lineTo(cx, ly + 8 * u);
-    ctx.stroke();
-    const lb = THREE.MathUtils.clamp(a.lat / 30, -1, 1);
-    ctx.fillStyle = Math.abs(a.lat) < 4 ? GREEN : Math.abs(a.lat) < 12 ? AMBER : RED;
-    ctx.beginPath();
-    ctx.moveTo(cx + lb * lw, ly - 7 * u);
-    ctx.lineTo(cx + lb * lw + 6 * u, ly + 5 * u);
-    ctx.lineTo(cx + lb * lw - 6 * u, ly + 5 * u);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = GREEN;
-    ctx.fillText('LINE-UP', cx, ly + 16 * u);
+    if (flying) {
+      // Big arrows: which way to push, and nothing else to read.
+      const arrow = (dx: number, dy: number, label: string) => {
+        const r = (88 + 8 * pulse) * u;
+        const x = cx + dx * r * 1.5;
+        const y = cy + dy * r;
+        ctx.save();
+        ctx.fillStyle = AMBER;
+        ctx.beginPath();
+        ctx.moveTo(x + dx * 18 * u, y + dy * 18 * u);
+        ctx.lineTo(x + dy * 20 * u, y + dx * 20 * u);
+        ctx.lineTo(x - dy * 20 * u, y - dx * 20 * u);
+        ctx.fill();
+        ctx.font = font(13);
+        ctx.textAlign = 'center';
+        ctx.fillText(label, x, y + (dy > 0 ? -12 : dy < 0 ? 14 : 32) * u);
+        ctx.restore();
+      };
+      if (miss.x > gw * 0.9) arrow(-1, 0, 'LEFT');
+      else if (miss.x < -gw * 0.9) arrow(1, 0, 'RIGHT');
+      if (miss.y > gh * 0.9) arrow(0, 1, 'DOWN');
+      else if (miss.y < -gh * 0.9) arrow(0, -1, 'CLIMB');
 
-    // Readouts left: distance; right: sink and height.
-    ctx.font = `bold ${Math.round(11 * u)}px ui-monospace, monospace`;
-    ctx.textAlign = 'left';
-    const lx = 16 * u + safeLeft();
-    ctx.fillText(`DIST ${Math.max(0, Math.round(a.d))} m`, lx, 22 * u + safeTop());
-    ctx.fillText(`SINK ${(-a.vH).toFixed(1)} m/s`, lx, 38 * u + safeTop());
-    ctx.fillText(`ALT  ${Math.max(0, Math.round(a.h * 3.281))} ft`, lx, 54 * u + safeTop());
-
-    if (a.outcome === 'flying') {
-      const cues: string[] = [];
-      if (err > 6) cues.push('HIGH');
-      else if (err < -6) cues.push('LOW');
-      if (a.lat > 5) cues.push('STEER LEFT');
-      else if (a.lat < -5) cues.push('STEER RIGHT');
+      // One plain instruction along the bottom.
+      const tip = a.d > 1450 ? 'FLY THROUGH THE BOXES DOWN TO THE SHIP'
+        : last ? 'HOLD IT STEADY · LET IT TOUCH DOWN'
+        : !onTrack ? 'PUT THE CIRCLE IN THE BOX'
+        : a.guide > 0 ? 'GOOD · LET GO AND IT HOLDS COURSE' : 'GOOD · HOLD IT THERE';
+      ctx.font = font(15);
       ctx.textAlign = 'center';
-      ctx.font = `bold ${Math.round(12 * u)}px ui-monospace, monospace`;
-      ctx.fillStyle = cues.length ? AMBER : GREEN;
-      ctx.fillText(cues.length ? cues.join('  ·  ') : 'ON GLIDE · ON CENTRE', cx, cy + 100 * u);
+      const tw = ctx.measureText(tip).width;
+      const ty = h - 34 * u;
+      ctx.save();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(4,20,24,0.6)';
+      ctx.fillRect(cx - tw / 2 - 12 * u, ty - 14 * u, tw + 24 * u, 28 * u);
+      ctx.restore();
+      ctx.fillStyle = onTrack ? GREEN : AMBER;
+      ctx.fillText(tip, cx, ty);
+      ctx.fillStyle = GREEN;
     }
+
+    ctx.font = font(12);
+    ctx.textAlign = 'left';
+    ctx.fillText(`TO DECK ${Math.max(0, Math.round(a.d / 10) * 10)} m`, 16 * u + safeLeft(), 22 * u + safeTop());
+    ctx.fillText('SPEED AUTO', 16 * u + safeLeft(), 40 * u + safeTop());
 
     this.corner(s.score, u);
     this.banner(s.message, s.messageAlpha, u);

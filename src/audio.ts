@@ -6,6 +6,33 @@ const MUSIC = 0.55;
 /** Volume setting (0..10) to gain: 8 is 1, and low steps stay usefully quiet. */
 const level = (v: number) => Math.pow(v / 8, 1.6);
 
+const GUN = 0.5;
+const SHOTS = 75; // per second, the rate of a point-defence cannon
+
+/** One second of rotary-cannon fire that loops without a seam. */
+function cannonLoop(ctx: AudioContext) {
+  const rate = ctx.sampleRate;
+  const buf = ctx.createBuffer(1, rate, rate);
+  const d = buf.getChannelData(0);
+  const len = Math.floor(rate * 0.03);
+  for (let s = 0; s < SHOTS; s++) {
+    // No two shots quite alike: that's the rasp. The gaps between them are the buzz.
+    const start = Math.floor(((s + (Math.random() - 0.5) * 0.07) / SHOTS) * rate);
+    const loud = 0.8 + Math.random() * 0.35;
+    const thump = 105 + Math.random() * 20;
+    let low = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / rate;
+      const n = Math.random() * 2 - 1;
+      low += (n - low) * 0.12;
+      const v = n * 0.75 * Math.exp(-t / 0.0018) + low * 2.2 * Math.exp(-t / 0.006) + Math.sin(2 * Math.PI * thump * t) * 0.8 * Math.exp(-t / 0.007);
+      d[(start + i + rate) % rate] += v * loud;
+    }
+  }
+  for (let i = 0; i < rate; i++) d[i] = Math.tanh(d[i] * 1.3) * 0.8;
+  return buf;
+}
+
 /** All sound is synthesized with Web Audio: no audio files. */
 export class Sound {
   private ctx: AudioContext | null = null;
@@ -23,6 +50,10 @@ export class Sound {
   private windFilter!: BiquadFilterNode;
   private flowGain!: GainNode;
   private rainGain!: GainNode;
+  private gunGain!: GainNode;
+  private gunSrc!: AudioBufferSourceNode;
+  private gunOn = false;
+  private gunStart = 0;
   private musicGain!: GainNode;
   private music: Music | null = null;
   private track: TrackName | null = 'title';
@@ -116,6 +147,23 @@ export class Sound {
     this.flowGain = loop('bandpass', 700)[1];
     this.rainGain = loop('highpass', 2600)[1];
 
+    // Rotary cannon: a loop of separate shots, so fast that they fuse into a buzzing roar.
+    this.gunSrc = ctx.createBufferSource();
+    this.gunSrc.buffer = cannonLoop(ctx);
+    this.gunSrc.loop = true;
+    const body = ctx.createBiquadFilter();
+    body.type = 'peaking';
+    body.frequency.value = 320;
+    body.Q.value = 0.8;
+    body.gain.value = 6;
+    const top = ctx.createBiquadFilter();
+    top.type = 'lowpass';
+    top.frequency.value = 5200;
+    this.gunGain = ctx.createGain();
+    this.gunGain.gain.value = 0;
+    this.gunSrc.connect(body).connect(top).connect(this.gunGain).connect(this.sfx);
+    this.gunSrc.start();
+
     this.music = new Music(ctx, this.musicGain, this.noise);
     this.music.play(this.track);
   }
@@ -150,6 +198,7 @@ export class Sound {
 
   /** Cut everything that sounds continuously, so only the music is left. */
   hush() {
+    this.gun(false);
     this.tones(0, false, false);
     this.engine(0, false, false);
     this.wind(0, 0, false);
@@ -193,6 +242,11 @@ export class Sound {
 
   ui() {
     this.note(660, 990, 0.09, 0.16);
+  }
+  /** Through a landing box: each one a step higher. */
+  gate(i: number) {
+    const f = 440 * Math.pow(2, i / 12);
+    this.note(f, f * 1.5, 0.12, 0.16);
   }
   empty() {
     this.note(190, 150, 0.1, 0.16, 'square');
@@ -368,8 +422,27 @@ export class Sound {
     src.stop(t + dur + 0.05);
   }
 
-  gun() {
-    this.burst(0.07, 1400, 'bandpass', 0.22, 0.8);
+  /** Call every frame: the cannon spins up in a blink, roars while held, and rolls away after. */
+  gun(firing: boolean) {
+    if (!this.ctx || firing === this.gunOn) return;
+    this.gunOn = firing;
+    const t = this.ctx.currentTime;
+    const g = this.gunGain.gain;
+    const rate = this.gunSrc.playbackRate;
+    g.cancelScheduledValues(t);
+    rate.cancelScheduledValues(t);
+    if (firing) {
+      this.gunStart = t;
+      rate.setValueAtTime(0.72, t);
+      rate.linearRampToValueAtTime(1, t + 0.12);
+      g.setTargetAtTime(GUN, t, 0.012);
+    } else {
+      rate.setTargetAtTime(0.8, t, 0.05);
+      g.setTargetAtTime(0, t, 0.025);
+      // The echo: longer bursts leave a longer rumble.
+      const held = Math.min(1, t - this.gunStart);
+      this.burst(0.5 + held * 0.9, 420, 'lowpass', 0.25 + held * 0.35);
+    }
   }
 
   hit() {
