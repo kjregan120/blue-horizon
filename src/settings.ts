@@ -1,3 +1,4 @@
+import type { DifficultyName } from './difficulty';
 import { store } from './store';
 
 export interface Settings {
@@ -10,6 +11,8 @@ export interface Settings {
   /** What pushing the stick (or W) up does to the nose. */
   stickUp: 'climb' | 'dive';
   picture: 'auto' | 'high' | 'medium' | 'low';
+  /** Picked on the mission screen, remembered for next time. */
+  difficulty: DifficultyName;
 }
 
 const KEY = 'blue-horizon-settings';
@@ -17,11 +20,12 @@ const CHOICES = {
   steer: ['stick', 'tilt'],
   stickUp: ['climb', 'dive'],
   picture: ['auto', 'high', 'medium', 'low'],
+  difficulty: ['easy', 'normal', 'hard'],
 } as const;
 
 /** Saved values are checked one by one: a bad or old entry falls back to its default. */
 function load(): Settings {
-  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', picture: 'auto' };
+  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', picture: 'auto', difficulty: 'normal' };
   let saved: Record<string, unknown> | null = null;
   try {
     saved = JSON.parse(store.get(KEY) ?? 'null');

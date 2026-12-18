@@ -24,8 +24,8 @@ Tilt needs the motion sensor. A site that embeds the game in an `<iframe>` has t
 
 - **Lock on:** keep a bandit inside the dashed circle until the diamond closes and turns red (**LOCK**), then fire a missile. Unlocked missiles fly straight.
 - **Enemy missiles:** **MISSILE** means one is tracking you. When **◀ BREAK ▶** flashes, bank hard and pull: start the turn then, not before, and it flies past. Or drop flares, which fool most missiles.
-- **Terrain:** PULL UP flashes when the ground ahead is coming up, and the jet gently pulls clear on its own. Hitting a slope anyway costs armor (TERRAIN).
-- **Armor and lives:** the ARM bar at the bottom is your armor. Lose it and you lose a jet; you have three. Clearing a wave repairs some damage and adds a flare.
+- **Terrain:** hit the ground, the sea or a target and the jet explodes, whatever armor you have left. PULL UP flashes in time to save it if you haul back on the stick. On Easy and Normal the jet also helps pull itself up.
+- **Armor and lives:** the ARM bar at the bottom is your armor. Lose it and you lose a jet; you have three on Normal. Clearing a wave repairs some damage and adds a flare.
 
 ## The mission
 
@@ -45,6 +45,20 @@ Tilt needs the motion sensor. A site that embeds the game in an `<iframe>` has t
 | 4 | Storm Front | Rain and lightning | **Aces:** flares beat your first missile | Flying command jet |
 
 Finishing a mission unlocks the next; pick any unlocked one on the loadout screen (or with the left/right arrows).
+
+## Difficulty
+
+Pick it next to the mission number (or with the up/down arrows). It stays the same for the whole run.
+
+| | Easy | Normal | Hard |
+|---|---|---|---|
+| Jets | 5 | 3 | 2 |
+| Damage taken | 60% | 100% | 130% |
+| Enemies | Slower, fire less often | Standard | Faster, fire more often |
+| Target's health | 75% | 100% | 130% |
+| Lock-on, fuel, wind | Kinder | Standard | Harsher |
+| Pull-up help near the ground | Strong | Light | None |
+| Score | x0.5 | x1 | x1.5 |
 
 ## Status
 

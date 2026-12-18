@@ -96,4 +96,5 @@ Each milestone ends in something playable and gets tested **on a real phone** be
 - [x] M6 Audio + juice: original step-sequenced score (src/music.ts: title, combat, boss, calm), full effects set, 3-way sound setting; contrails, wreckage, muzzle flash, score popups, boost rush, haptics; outside-view title screen; pause button for phones; automatic quality step-down for slow devices
 - [x] M7 Missions 2–4: day/sunset/night/storm moods (src/moods.ts, src/weather.ts), terrain regions and palettes, dart/heavy/ace bandits, battery/airbase/command-jet bosses (src/boss.ts), mission select with unlocks; whole campaign flown by an autopilot
 - [x] M8 Settings + polish: volumes, tilt steering with recenter and joystick fallback (src/input.ts), stick-up climbs/dives, picture quality (src/settings.ts), five best runs (src/scores.ts), quit to title, WebGL 2 message, icon
+- [x] Easy / Normal / Hard (src/difficulty.ts), and hitting land, sea or a target destroys the jet, seen from outside (added 2026-12-18 at the owner's request; replaces the old 30-armor scrape)
 - [ ] Ship: real-phone check (feel, difficulty, sound, tilt), then the owner ingests it into ZeroSparse

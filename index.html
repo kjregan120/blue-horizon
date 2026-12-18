@@ -40,8 +40,15 @@
   </div>
 
   <div id="loadout" class="overlay" hidden>
-    <div id="missions" role="group" aria-label="Mission">
-      <button>1</button><button>2</button><button>3</button><button>4</button>
+    <div id="setup">
+      <div id="missions" role="group" aria-label="Mission">
+        <button>1</button><button>2</button><button>3</button><button>4</button>
+      </div>
+      <div id="difficulty" class="seg" role="group" aria-label="Difficulty">
+        <button data-value="easy">EASY</button>
+        <button data-value="normal">NORMAL</button>
+        <button data-value="hard">HARD</button>
+      </div>
     </div>
     <p class="tag" id="lo-mission">MISSION 1</p>
     <p class="brief" id="lo-brief"></p>

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { Input } from './input';
 
-export const MIN_ALT = 45;
+const BELLY = 8; // metres from the jet's centre to whatever it can hit
+const PITCH_RATE = 0.95; // radians/s at full stick
 const CEILING = 3200;
 const MAX_ROLL = 1.15; // ~66 degrees
 const MAX_PITCH = 1.2;
@@ -22,8 +23,10 @@ export class Player {
   lowAlt = false;
   pulling = false;
   breaking = false;
-  /** Set when the jet hit the ground this frame (it bounces off). */
-  scraped = false;
+  /** Set when the jet hit land or sea this frame. The game blows it up; in menus it just skips off. */
+  struck = false;
+  /** Automatic pull-up near the ground, radians/s (0 = none). */
+  pullUp = 1.5;
   /** Height of the ground (land or sea) under a point; set by the game. */
   ground: (x: number, z: number) => number = () => 0;
   quat = new THREE.Quaternion();
@@ -45,8 +48,8 @@ export class Player {
     // Pulling back while banked mostly tightens the turn instead of climbing.
     const bankAmt = Math.abs(Math.sin(this.roll));
     const pull = Math.max(0, input.y) * bankAmt;
-    if (input.y > 0) this.pitch += input.y * 0.95 * (1 - 0.75 * bankAmt) * dt;
-    else if (input.y < 0) this.pitch += input.y * 0.95 * dt;
+    if (input.y > 0) this.pitch += input.y * PITCH_RATE * (1 - 0.75 * bankAmt) * dt;
+    else if (input.y < 0) this.pitch += input.y * PITCH_RATE * dt;
     else this.pitch -= this.pitch * Math.min(1, dt * 0.5);
 
     // Terrain and ceiling assists: look ahead along the flight path so a
@@ -57,9 +60,13 @@ export class Player {
     const gNow = this.ground(p.x, p.z);
     const gNear = Math.max(gNow, this.ground(p.x + fx * 0.6, p.z + fz * 0.6), this.ground(p.x + fx * 1.2, p.z + fz * 1.2));
     const gFar = Math.max(gNear, this.ground(p.x + fx * 2.5, p.z + fz * 2.5));
+    // Height a full-stick pull-out of this dive would use up, and what a second's delay adds.
+    const dive = Math.max(0, -this.pitch);
+    const pullOut = (this.speed / PITCH_RATE) * (1 - Math.cos(dive));
+    const sink = this.speed * Math.sin(dive);
     const clear = p.y - gNear;
-    this.lowAlt = (p.y - gFar < 140 && (this.pitch < 0 || gFar > gNow + 20)) || clear < MIN_ALT + 20;
-    if (clear < MIN_ALT + 40) this.pitch = Math.max(this.pitch, (MIN_ALT + 40 - clear) * 0.01);
+    this.lowAlt = clear < 50 + pullOut + sink || (p.y - gFar < 140 && gFar > gNow + 20);
+    if (clear < 45 + pullOut * 1.3 + sink * 0.3 && this.pitch < 0.35) this.pitch += this.pullUp * dt;
     if (this.pos.y > CEILING) this.pitch = Math.min(this.pitch, -0.05);
     this.pitch = THREE.MathUtils.clamp(this.pitch, -MAX_PITCH, MAX_PITCH);
 
@@ -76,14 +83,12 @@ export class Player {
 
     this.updateBasis();
     this.pos.addScaledVector(this.fwd, this.speed * dt);
-    // Over the sea the floor is soft; over land, hitting it scrapes the jet.
-    const g = this.ground(this.pos.x, this.pos.z);
-    this.scraped = false;
-    if (g + 12 > MIN_ALT && this.pos.y < g + 12) {
-      this.pos.y = g + 12;
+    const floor = this.ground(this.pos.x, this.pos.z) + BELLY;
+    this.struck = this.pos.y < floor;
+    if (this.struck) {
+      this.pos.y = floor;
       this.pitch = Math.max(this.pitch, 0.35);
-      this.scraped = true;
-    } else if (this.pos.y < MIN_ALT) this.pos.y = MIN_ALT;
+    }
   }
 
   /** Scripted flight (refueling, carrier approach): place the jet directly. */

@@ -14,6 +14,7 @@ import { Approach, Refuel } from './ops';
 import { LOADOUTS, MISSIONS, type Loadout, type Mission } from './missions';
 import { Terrain } from './terrain';
 import { store } from './store';
+import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty';
 import { saveSettings, settings } from './settings';
 import { recordRun, topRuns } from './scores';
 
@@ -21,13 +22,12 @@ type GameState = 'title' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 
 /** Where we are inside a mission while flying. */
 type Phase = 'leg' | 'tanker' | 'boss' | 'approach';
 
-const START_LIVES = 3;
 const START_FLARES = 8;
 const MAX_FLARES = 12;
 const MISSILE_DAMAGE = 40;
 const COLLISION_DAMAGE = 50;
-const TERRAIN_DAMAGE = 30;
 const RESPAWN_SHIELD = 3;
+const MENU_PULL_UP = 1.5; // strong ground avoidance for the jet behind the menus
 const FUEL_BURN = 0.36; // % per second at cruise; boost burns double
 const BOSS_BONUS = 5000;
 const REFUEL_BONUS = 500;
@@ -46,8 +46,9 @@ const overEl = $('over');
 const overScoreEl = $('over-score');
 const resultsEl = $('results');
 const fadeEl = $('fade');
-const missionRow = $('missions');
-const missionBtns = [...missionRow.querySelectorAll('button')];
+const setupRow = $('setup');
+const missionBtns = [...$('missions').querySelectorAll('button')];
+const levelBtns = [...$('difficulty').querySelectorAll('button')];
 const touchEl = $('touch');
 const missileBtn = $('btn-missile');
 
@@ -112,6 +113,8 @@ let loadout: Loadout = LOADOUTS[1];
 /** Everything guns, missiles, lock-on and the HUD can shoot at. */
 let targets: Enemy[] = enemies.list;
 
+/** Difficulty of this run. */
+let level: Difficulty = DIFFICULTIES[settings.difficulty];
 let score = 0;
 let runId = 0; // when this run began; marks it in the score table
 let wave = 0; // overall difficulty, counts up through the mission
@@ -127,15 +130,19 @@ let time = 0;
 
 let armor = 100;
 let fuel = 100;
-let lives = START_LIVES;
+let lives = level.lives;
 let missilesLeft = 0;
 let flaresLeft = START_FLARES;
 let shield = 0; // respawn invulnerability, seconds
 let damageFlash = 0;
 let downTimer = 0;
 let deathSpin = 0;
+let crashBlasts = 0; // follow-up explosions so far
+let crashed = false; // flew into something: watch it from outside
+const crashAt = new THREE.Vector3();
+const crashDir = new THREE.Vector3();
 let missileSide = 1;
-let scrapeCool = 0;
+let rammed = 0; // seconds until touching the command jet hurts again
 
 // Feedback
 let rush = 0; // boost speed lines and wider view, eased 0..1
@@ -233,12 +240,12 @@ function flash(text: string, seconds = 2.2) {
 const runLists = document.querySelectorAll<HTMLElement>('.runs');
 function listRuns() {
   const html = topRuns().map((r, i) =>
-    `<li${r.id === runId ? ' class="now"' : ''}><span>${i + 1}</span><b>${r.score}</b><span>${r.mission ? `MISSION ${r.mission}` : ''}</span></li>`).join('');
+    `<li${r.id === runId ? ' class="now"' : ''}><span>${i + 1}</span><b>${r.score}</b><span>${r.mission ? `MISSION ${r.mission}` : ''}${r.mode && r.mode in DIFFICULTIES ? ` · ${DIFFICULTIES[r.mode].label}` : ''}</span></li>`).join('');
   runLists.forEach((el) => (el.innerHTML = html));
 }
 /** Save the score so far. True if this run is now the best one. */
 function saveRun() {
-  const place = recordRun({ id: runId, score, mission: missionIndex + 1 });
+  const place = recordRun({ id: runId, score, mission: missionIndex + 1, mode: settings.difficulty });
   showBest();
   return place === 0;
 }
@@ -269,6 +276,9 @@ function clearCombat() {
 
 /** Set the scene for a mission: its corner of the map, time of day and weather. */
 function applyMission(index: number) {
+  enemies.reload = boss.reload = level.reload;
+  player.pullUp = MENU_PULL_UP; // the jet behind the menus flies itself
+
   missionIndex = index;
   mission = MISSIONS[index];
   world.setMood(mission.mood);
@@ -277,13 +287,18 @@ function applyMission(index: number) {
   terrain.addClearing(0, 0, HOME_CLEARING);
   player.reset();
   terrain.update(player.pos, Infinity);
-  refuel.wind = approach.wind = mission.wind;
-  $('lo-mission').textContent = `MISSION ${index + 1} · ${mission.name}`;
+  refuel.wind = approach.wind = mission.wind * level.wind;
+  $('lo-mission').textContent = `MISSION ${index + 1} · ${mission.name} · ${level.label}`;
   $('lo-brief').textContent = mission.briefing;
   missionBtns.forEach((b, i) => {
     b.disabled = i >= unlocked;
     b.classList.toggle('on', i === index);
   });
+  for (const b of levelBtns) {
+    const on = b.dataset.value === settings.difficulty;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
 }
 
 /** `fresh` starts a new run (score and jets reset) from any unlocked mission. */
@@ -291,9 +306,9 @@ function showLoadout(fresh: boolean) {
   if (fresh) {
     score = 0;
     runId = Date.now();
-    lives = START_LIVES;
+    lives = level.lives;
   }
-  missionRow.hidden = !fresh;
+  setupRow.hidden = !fresh;
   approach.end();
   boss.hide();
   refuel.end();
@@ -305,15 +320,27 @@ function showLoadout(fresh: boolean) {
 }
 
 function pickMission(index: number) {
-  if (state !== 'loadout' || missionRow.hidden || index < 0 || index >= unlocked || index === missionIndex) return;
+  if (state !== 'loadout' || setupRow.hidden || index < 0 || index >= unlocked || index === missionIndex) return;
   sound.ui();
   applyMission(index);
 }
 
+/** Only before a run starts: switching midway would make its score meaningless. */
+function pickDifficulty(name: DifficultyName | undefined) {
+  if (state !== 'loadout' || setupRow.hidden || !name || name === settings.difficulty) return;
+  settings.difficulty = name;
+  saveSettings();
+  level = DIFFICULTIES[name];
+  lives = level.lives;
+  sound.ui();
+  applyMission(missionIndex);
+}
+
 function startMission(pick: Loadout) {
   loadout = pick;
+  player.pullUp = level.pullUp;
   missiles.playerSpec = pick.spec;
-  lock.configure(pick.cone, pick.range, pick.lockTime);
+  lock.configure(pick.cone, pick.range, pick.lockTime * level.lockTime);
   player.reset();
   clearCombat();
   boss.hide();
@@ -370,7 +397,7 @@ function updateLeg(dt: number) {
   nextWaveIn -= dt;
   if (nextWaveIn <= 0) {
     wave++;
-    enemies.spawnWave(waves[legWave], player, wave);
+    enemies.spawnWave(waves[legWave], player, wave + level.rank);
     legWave++;
     waveCleared = false;
     // Name the most dangerous kind in the wave.
@@ -405,8 +432,7 @@ function updateRefuel(dt: number) {
   if (fuel >= 100) {
     refueled = true;
     sound.success();
-    score += REFUEL_BONUS;
-    flash(`TANKS FULL  +${REFUEL_BONUS}`, 2.5);
+    flash(`TANKS FULL  +${award(REFUEL_BONUS)}`, 2.5);
     later(1.8, () => cut(endRefuel));
   } else if (refuel.timeLeft <= 0) {
     flash('TANKER LEAVING · PRESS ON', 2.5);
@@ -481,17 +507,17 @@ function startBoss() {
     const [x, z] = spotsAhead([4200]).next().value!;
     at = [x, Math.max(1000, terrain.ground(x, z) + 350), z];
   } else at = findLand(kind === 'airbase' ? 800 : 320);
-  boss.spawn(kind, player, mission.bossHp, ...at);
+  boss.spawn(kind, player, Math.round(mission.bossHp * level.bossHp), ...at);
   targets = enemies.list.concat(boss.e);
   wave++;
-  enemies.spawnWave(mission.escorts, player, wave);
+  enemies.spawnWave(mission.escorts, player, wave + level.rank);
   flash(`${boss.type.name} AHEAD · ${boss.type.orders}`, 3);
 }
 
 /** The airbase puts up another fighter, if the sky isn't already full. */
 function scramble(from: THREE.Vector3, dir: THREE.Vector3) {
   if (state !== 'flight' || enemies.aliveCount >= 5) return;
-  enemies.launch(Math.random() < 0.6 ? 'F' : 'D', from, dir, wave);
+  enemies.launch(Math.random() < 0.6 ? 'F' : 'D', from, dir, wave + level.rank);
 }
 
 function damageBoss(amount: number) {
@@ -501,16 +527,16 @@ function damageBoss(amount: number) {
   if (boss.e.hp > 0) return;
   boss.destroy();
   bossSunk = true;
-  score += BOSS_BONUS;
+  const won = award(BOSS_BONUS);
   shake = Math.max(shake, 1.5);
   glare = 0.35;
   sound.explosion(0, true);
   sound.play(null);
   buzzPhone(120);
-  popup(boss.e.pos, BOSS_BONUS);
+  popup(boss.e.pos, won);
   fx.explode(boss.e.pos, boss.e.dir, 2.4);
   if (lock.target === boss.e) lock.reset();
-  flash(`TARGET DESTROYED  +${BOSS_BONUS}`, 3.5);
+  flash(`TARGET DESTROYED  +${won}`, 3.5);
   later(5, () => cut(startApproach));
 }
 
@@ -533,7 +559,7 @@ function updateApproach(dt: number) {
   approach.update(dt, input, player);
   if (before !== 'flying' || approach.outcome === 'flying') return;
   if (approach.outcome === 'crash') {
-    die(approach.reason);
+    die(approach.reason, true);
     return;
   }
   if (approach.outcome === 'trap') {
@@ -549,16 +575,15 @@ function showResults() {
   state = 'results';
   sound.tones(0, false, false);
   const grade = approach.grade || 'CRASH';
-  const landBonus = LANDING_BONUS[grade] ?? 0;
-  score += landBonus;
+  const landBonus = award(LANDING_BONUS[grade] ?? 0);
   const isBest = saveRun();
   sound.play('title');
   if (grade !== 'CRASH') sound.fanfare();
   const last = missionIndex >= MISSIONS.length - 1;
   const rows: [string, string][] = [
     ['Bandits downed', String(kills)],
-    ['Tanker', refueled ? `FULL  +${REFUEL_BONUS}` : 'MISSED'],
-    [boss.type.name, bossSunk ? `KNOCKED OUT  +${BOSS_BONUS}` : '—'],
+    ['Tanker', refueled ? `FULL  +${pay(REFUEL_BONUS)}` : 'MISSED'],
+    [boss.type.name, bossSunk ? `KNOCKED OUT  +${pay(BOSS_BONUS)}` : '—'],
     ['Landing', grade === 'CRASH' ? 'CRASHED' : grade === 'BOLTER' ? 'BOLTER' : `GRADE ${grade}  +${landBonus}`],
   ];
   if (!last && unlocked < missionIndex + 2) {
@@ -575,7 +600,7 @@ function showResults() {
 function leaveResults() {
   if (missionIndex < MISSIONS.length - 1) {
     missionIndex++;
-    lives = Math.min(START_LIVES, lives + 1); // a fresh jet from the carrier
+    lives = Math.min(level.lives, lives + 1); // a fresh jet from the carrier
     showLoadout(false);
   } else {
     approach.end();
@@ -587,6 +612,14 @@ function leaveResults() {
 
 // ---------------------------------------------------------------- combat
 
+/** Points scale with difficulty. `award` adds them and says how many. */
+const pay = (points: number) => Math.round(points * level.score);
+function award(points: number) {
+  const p = pay(points);
+  score += p;
+  return p;
+}
+
 function popup(at: THREE.Vector3, points: number) {
   if (points > 0) popups.push({ pos: at.clone(), text: `+${points}`, age: 0 });
 }
@@ -597,9 +630,8 @@ function destroyEnemy(e: Enemy, points: number) {
   const dist = e.pos.distanceTo(player.pos);
   fx.explode(e.pos, e.dir.clone().multiplyScalar(e.speed));
   sound.explosion(dist);
-  popup(e.pos, points);
+  popup(e.pos, award(points));
   glare = Math.max(glare, Math.min(0.3, 90 / Math.max(100, dist) - 0.1));
-  score += points;
   kills++;
   shake = Math.max(shake, 160 / Math.max(200, dist));
   if (lock.target === e) lock.reset();
@@ -619,7 +651,7 @@ function onGunHit(e: Enemy, at: THREE.Vector3) {
 
 function damagePlayer(amount: number) {
   if (shield > 0 || state !== 'flight' || fadeDir > 0) return;
-  armor -= amount;
+  armor -= amount * level.damage;
   damageFlash = 0.8;
   shake = Math.max(shake, 1.2);
   sound.damage();
@@ -627,14 +659,24 @@ function damagePlayer(amount: number) {
   if (armor <= 0) die('SHOT DOWN');
 }
 
-function die(reason: string) {
+/** `intoGround`: the jet flew into something, so show the crash from outside. */
+function die(reason: string, intoGround = false) {
   armor = 0;
   state = 'down';
   downTimer = 3.2;
   deathSpin = 0;
   lives--;
-  fx.explode(player.pos, player.fwd.clone().multiplyScalar(player.speed * 0.3));
-  sound.explosion();
+  crashed = intoGround;
+  if (crashed) {
+    crashAt.copy(player.pos);
+    crashAt.y += 12; // keep the fireball out of the ground
+    crashBlasts = 0;
+    crashDir.copy(player.fwd).setY(0).normalize();
+    fx.explode(crashAt, crashDir.clone().multiplyScalar(40), 2.2);
+    glare = 0.5;
+    shake = 1.5;
+  } else fx.explode(player.pos, player.fwd.clone().multiplyScalar(player.speed * 0.3));
+  sound.explosion(0, crashed);
   sound.play(null);
   buzzPhone(250);
   missiles.clear('enemy');
@@ -649,7 +691,12 @@ function respawn() {
   missilesLeft = Math.max(missilesLeft, Math.ceil(loadout.count / 2));
   flaresLeft = Math.max(flaresLeft, START_FLARES);
   shield = RESPAWN_SHIELD;
-  player.pos.y = Math.max(player.pos.y, 700, terrain.ground(player.pos.x, player.pos.z) + 500);
+  // High enough to clear any ridge in the next few seconds.
+  let high = 0;
+  for (let d = 0; d <= 2400; d += 150) {
+    high = Math.max(high, terrain.ground(player.pos.x - Math.sin(player.heading) * d, player.pos.z - Math.cos(player.heading) * d));
+  }
+  player.pos.y = Math.max(player.pos.y, 700, high + 300);
   player.pitch = 0;
   player.roll = 0;
   // Give the pilot room: nobody parked right on their nose.
@@ -667,6 +714,7 @@ function respawn() {
 
 function gameOver() {
   state = 'over';
+  player.pullUp = MENU_PULL_UP;
   clearCombat();
   boss.hide();
   approach.end();
@@ -684,7 +732,7 @@ const missileEvents = {
   hitEnemy: (e: Enemy) => {
     hitMarker = 0.35;
     if (e.boss) {
-      fx.explode(e.pos.clone().setY(18), e.dir);
+      fx.explode(e.pos.clone().setY(e.pos.y + 8), e.dir);
       sound.explosion(e.pos.distanceTo(player.pos));
       damageBoss(loadout.bossDamage);
     } else if ((e.hp -= MISSILE_HIT) <= 0) destroyEnemy(e, worth(e, 150));
@@ -708,7 +756,7 @@ const missileEvents = {
 
 function enemyTryFire(e: Enemy, dir?: THREE.Vector3) {
   if (state !== 'flight' || shield > 0) return false;
-  if (missiles.activeEnemyMissiles() >= Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2))) return false;
+  if (missiles.activeEnemyMissiles() >= Math.max(1, Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2)) + level.missiles)) return false;
   if (!missiles.fireEnemy(e, dir)) return false;
   sound.launch();
   return true;
@@ -744,6 +792,7 @@ soundBtns.forEach((b) => onPress(b, () => {
   toggleSound();
 }));
 missionBtns.forEach((b, i) => onPress(b, () => pickMission(i)));
+for (const b of levelBtns) onPress(b, () => pickDifficulty(b.dataset.value as DifficultyName));
 world.storm.onThunder = (near) => sound.thunder(near);
 
 // Settings and the score table open on top of the title or pause screen.
@@ -894,6 +943,9 @@ addEventListener('keydown', (e) => {
     leaveResults();
   } else if (state === 'loadout' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
     pickMission(missionIndex + (e.code === 'ArrowLeft' ? -1 : 1));
+  } else if (state === 'loadout' && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+    const names = Object.keys(DIFFICULTIES) as DifficultyName[];
+    pickDifficulty(names[names.indexOf(settings.difficulty) + (e.code === 'ArrowUp' ? 1 : -1)]);
   } else if (state === 'loadout' && /^Digit[123]$/.test(e.code)) {
     wakeFromGesture();
     startMission(LOADOUTS[Number(e.code.slice(5)) - 1]);
@@ -1013,7 +1065,7 @@ function frame(now: number) {
       if (flying) updateApproach(dt);
     } else if (flying) {
       player.update(dt, input);
-      fuel -= dt * FUEL_BURN * (player.boosting ? 2 : 1);
+      fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
       if (fuel <= 0 && fadeDir <= 0) {
         fuel = 0;
         die('FLAMEOUT');
@@ -1021,7 +1073,7 @@ function frame(now: number) {
     }
 
     if (combat) {
-      enemies.update(dt, player, wave, enemyTryFire);
+      enemies.update(dt, player, wave + level.rank, enemyTryFire);
       if (phase === 'boss') boss.update(dt, player, enemyTryFire, seabed, scramble);
     }
 
@@ -1058,17 +1110,13 @@ function frame(now: number) {
         }
       }
 
-      // Clipping the ground costs armor; the jet bounces clear.
-      scrapeCool = Math.max(0, scrapeCool - dt);
-      if (player.scraped && scrapeCool <= 0) {
-        scrapeCool = 1.2;
-        fx.spark(player.pos);
-        flash('TERRAIN', 1.2);
-        damagePlayer(TERRAIN_DAMAGE);
-      }
+      // Flying into land, sea or the target itself destroys the jet, shield or not.
+      // (Not while the screen is fading to the next scene.)
+      if (fadeDir <= 0 && state === 'flight' && (player.struck || boss.touches(player.pos))) die('CRASHED', true);
 
       // Bandits streaking past, then mid-air collisions.
       flybyCool = Math.max(0, flybyCool - dt);
+      rammed = Math.max(0, rammed - dt);
       for (const e of enemies.list) {
         if (e.alive && flybyCool <= 0 && e.pos.distanceToSquared(player.pos) < 170 * 170) {
           flybyCool = 1.2;
@@ -1080,8 +1128,8 @@ function frame(now: number) {
           damagePlayer(COLLISION_DAMAGE);
         }
       }
-      if (boss.alive && boss.kind === 'jet' && scrapeCool <= 0 && boss.e.pos.distanceToSquared(player.pos) < 36 * 36) {
-        scrapeCool = 1.5;
+      if (boss.alive && boss.kind === 'jet' && rammed <= 0 && boss.e.pos.distanceToSquared(player.pos) < 36 * 36) {
+        rammed = 1.5;
         damagePlayer(COLLISION_DAMAGE);
       }
     } else {
@@ -1089,7 +1137,7 @@ function frame(now: number) {
     }
     missiles.update(dt, player, flying, targets, missileEvents);
     if (missiles.shaken > 0) {
-      score += 50 * missiles.shaken * Math.max(1, wave);
+      award(50 * missiles.shaken * Math.max(1, wave));
       missiles.shaken = 0;
       flash('EVADED', 1.2);
     }
@@ -1097,6 +1145,16 @@ function frame(now: number) {
     if (state === 'down') {
       downTimer -= dt;
       deathSpin += dt * 0.9;
+      // Fuel and missiles cooking off as the wreck tumbles on.
+      if (crashed && crashBlasts < 5 && 3.2 - downTimer > 0.3 * (crashBlasts + 1)) {
+        crashBlasts++;
+        const at = crashAt.clone().addScaledVector(crashDir, crashBlasts * 9);
+        at.x += (Math.random() - 0.5) * 24;
+        at.z += (Math.random() - 0.5) * 24;
+        at.y = groundAt(at.x, at.z) + 14 + Math.random() * 12;
+        fx.explode(at, new THREE.Vector3(0, 18, 0), 1.5);
+        if (crashBlasts % 2) sound.explosion(500);
+      }
       if (downTimer <= 0) {
         if (lives <= 0) gameOver();
         else if (phase === 'approach') showResults();
@@ -1164,8 +1222,16 @@ function frame(now: number) {
     camera.updateProjectionMatrix();
   }
   if (state === 'down') {
-    camera.rotateZ(deathSpin);
-    camera.rotateX(-deathSpin * 0.35);
+    if (crashed) {
+      // From behind and above the impact, with smoke pouring off it.
+      camera.position.copy(crashAt).addScaledVector(crashDir, -120 - deathSpin * 12);
+      camera.position.y = Math.max(crashAt.y + 45, groundAt(camera.position.x, camera.position.z) + 20);
+      camera.lookAt(crashAt.x, crashAt.y + 12, crashAt.z);
+      fx.trail(drogue.copy(crashAt).setY(crashAt.y + Math.random() * 30), true);
+    } else {
+      camera.rotateZ(deathSpin);
+      camera.rotateX(-deathSpin * 0.35);
+    }
   }
   shake = Math.max(0, shake - dt * 2);
   // Rough air: boosting, hard turns and skimming the ground all rattle the jet.
@@ -1233,7 +1299,11 @@ if (import.meta.env.DEV) {
     setFuel: (f: number) => (fuel = f),
     killAll: () => enemies.list.forEach((e) => e.alive && destroyEnemy(e, worth(e, 100))),
     hitBoss: (n: number) => damageBoss(n),
-    start: (i = 1, m = missionIndex) => {
+    start: (i = 1, m = missionIndex, d: DifficultyName = settings.difficulty) => {
+      settings.difficulty = d;
+      level = DIFFICULTIES[d];
+      lives = level.lives;
+      runId = Date.now();
       applyMission(m);
       startMission(LOADOUTS[i]);
     },

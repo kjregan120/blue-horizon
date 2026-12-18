@@ -1,3 +1,4 @@
+import type { DifficultyName } from './difficulty';
 import { store } from './store';
 
 /** One campaign run: it keeps its place in the table as its score grows. */
@@ -6,6 +7,8 @@ export interface Run {
   score: number;
   /** Furthest mission reached, 1-4; 0 if unknown. */
   mission: number;
+  /** Missing on runs from before there was a choice. */
+  mode?: DifficultyName;
 }
 
 const KEY = 'blue-horizon-scores';

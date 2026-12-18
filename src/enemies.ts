@@ -79,6 +79,8 @@ export class Enemies {
   private glow: THREE.Points;
   /** Height of the ground under a point; set by the game. */
   ground: (x: number, z: number) => number = () => 0;
+  /** Difficulty: multiplies the time between missiles. */
+  reload = 1;
 
   constructor(scene: THREE.Scene, max = 14) {
     const dart = makeJetGeometry('#f0a02c', '#b88a5a', '#c99a66');
@@ -131,7 +133,7 @@ export class Enemies {
     e.turnRate = (0.6 + Math.min(wave, 6) * 0.06 + Math.random() * 0.15) * t.turn;
     e.state = 'attack';
     e.timer = e.bank = e.flash = 0;
-    e.fireCooldown = 4 + Math.random() * 5;
+    e.fireCooldown = (4 + Math.random() * 5) * this.reload;
     e.alive = true;
     e.mesh.visible = true;
   }
@@ -195,7 +197,7 @@ export class Enemies {
         desired.copy(player.pos).addScaledVector(player.fwd, player.speed * 0.8).sub(e.pos).normalize();
         e.fireCooldown -= dt;
         if (e.fireCooldown <= 0 && dist > 700 && dist < TYPES[e.kind].reach && e.dir.dot(tmpC.copy(toP).divideScalar(dist)) > 0.94) {
-          if (tryFire(e)) e.fireCooldown = (Math.max(4, 10 - wave * 0.6) + Math.random() * 4) * TYPES[e.kind].reload;
+          if (tryFire(e)) e.fireCooldown = (Math.max(4, 10 - wave * 0.6) + Math.random() * 4) * TYPES[e.kind].reload * this.reload;
           else e.fireCooldown = 1;
         }
         if (dist < 380) {

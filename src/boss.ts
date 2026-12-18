@@ -42,6 +42,8 @@ export class Boss {
   e: Enemy;
   maxHp = 100;
   kind: BossKind = 'ship';
+  /** Difficulty: multiplies the time between missiles. */
+  reload = 1;
   /** Seconds since it was destroyed; 0 while it's alive. */
   wrecked = 0;
   private geos = new Map<BossKind, THREE.BufferGeometry>();
@@ -96,6 +98,15 @@ export class Boss {
     this.fireCooldown = 5;
     this.scrambleT = 9;
     this.scrambles = 6;
+  }
+
+  /** Would a jet at `p` hit the structure? (The command jet is handled as a mid-air collision.) */
+  touches(p: THREE.Vector3) {
+    if (!this.e.mesh.visible || this.kind === 'jet' || (this.kind === 'ship' && this.wrecked > 0)) return false;
+    at.copy(p).sub(this.e.mesh.position).applyAxisAngle(UP, -this.heading);
+    if (this.kind === 'ship') return Math.abs(at.x) < 12 && Math.abs(at.z) < 80 && at.y < 24;
+    if (this.kind === 'battery') return Math.hypot(at.x, at.z) < 50 && at.y < 26;
+    return at.x > -64 && at.x < 14 && Math.abs(at.z) < 96 && at.y < 22;
   }
 
   hide() {
@@ -171,7 +182,7 @@ export class Boss {
       if (this.kind !== 'jet') launch.y = Math.max(launch.y, 0.5);
       launch.normalize();
       const [base, extra] = this.type.reload;
-      this.fireCooldown = tryFire(e, launch) ? base + Math.random() * extra : 1;
+      this.fireCooldown = tryFire(e, launch) ? (base + Math.random() * extra) * this.reload : 1;
     }
   }
 
