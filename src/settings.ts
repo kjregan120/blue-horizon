@@ -1,0 +1,53 @@
+import { store } from './store';
+
+export interface Settings {
+  /** Volumes, 0..10. 8 is the mix the game was balanced at. */
+  music: number;
+  effects: number;
+  muted: boolean;
+  /** Phones only; the keyboard always works too. */
+  steer: 'stick' | 'tilt';
+  /** What pushing the stick (or W) up does to the nose. */
+  stickUp: 'climb' | 'dive';
+  picture: 'auto' | 'high' | 'medium' | 'low';
+}
+
+const KEY = 'blue-horizon-settings';
+const CHOICES = {
+  steer: ['stick', 'tilt'],
+  stickUp: ['climb', 'dive'],
+  picture: ['auto', 'high', 'medium', 'low'],
+} as const;
+
+/** Saved values are checked one by one: a bad or old entry falls back to its default. */
+function load(): Settings {
+  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', picture: 'auto' };
+  let saved: Record<string, unknown> | null = null;
+  try {
+    saved = JSON.parse(store.get(KEY) ?? 'null');
+  } catch {
+    // Unreadable: keep the defaults.
+  }
+  if (!saved || typeof saved !== 'object') {
+    // Before there was a settings screen, only the sound mode was saved.
+    const old = store.get('blue-horizon-sound');
+    if (old === 'off') s.muted = true;
+    if (old === 'sfx') s.music = 0;
+    return s;
+  }
+  for (const k of ['music', 'effects'] as const) {
+    const v = saved[k];
+    if (typeof v === 'number' && v >= 0 && v <= 10) s[k] = Math.round(v);
+  }
+  if (typeof saved.muted === 'boolean') s.muted = saved.muted;
+  for (const k of Object.keys(CHOICES) as (keyof typeof CHOICES)[]) {
+    if ((CHOICES[k] as readonly unknown[]).includes(saved[k])) (s as unknown as Record<string, unknown>)[k] = saved[k];
+  }
+  return s;
+}
+
+export const settings = load();
+
+export function saveSettings() {
+  store.set(KEY, JSON.stringify(settings));
+}

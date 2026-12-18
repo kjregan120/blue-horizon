@@ -14,7 +14,11 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 | Flares | **FLARE** (tap) | R |
 | Boost | **BOOST** (hold) | Shift |
 | Pause | **II** (top right) | Esc / P |
-| Sound: on / effects only / off | Button on the title and pause screens | M |
+| Sound on / off | Button on the title and pause screens | M |
+
+**Settings** (title and pause screens): music and effects volume, joystick or tilt steering on phones, whether stick-up climbs or dives, and picture quality. Auto quality lowers itself on slow devices. With tilt, tap the left side of the screen to make the way you're holding the phone level flight.
+
+Tilt needs the motion sensor. A site that embeds the game in an `<iframe>` has to allow it with `allow="accelerometer; gyroscope"`; without it the game stays on the joystick.
 
 ## How to fight
 
@@ -44,7 +48,7 @@ Finishing a mission unlocks the next; pick any unlocked one on the loadout scree
 
 ## Status
 
-All four missions play end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a boss target, carrier landing and a results screen with a saved best score. It has a full synthesized soundtrack and sound effects, and lowers its own picture quality on slow devices. Coming next: settings and a final polish pass. See [PLAN.md](PLAN.md).
+All four missions play end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a boss target, carrier landing and a results screen and a saved table of your five best runs. It has a full synthesized soundtrack and sound effects, plus a settings screen. Still to do: playtesting on real phones. See [PLAN.md](PLAN.md).
 
 ## Develop
 

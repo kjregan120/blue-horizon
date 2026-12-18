@@ -1,16 +1,16 @@
 import { Music, type TrackName } from './music';
-import { store } from './store';
+import { settings } from './settings';
 
-export type SoundMode = 'all' | 'sfx' | 'off';
-const MODES: SoundMode[] = ['all', 'sfx', 'off'];
-const MODE_KEY = 'blue-horizon-sound';
 const MASTER = 0.9;
 const MUSIC = 0.55;
+/** Volume setting (0..10) to gain: 8 is 1, and low steps stay usefully quiet. */
+const level = (v: number) => Math.pow(v / 8, 1.6);
 
 /** All sound is synthesized with Web Audio: no audio files. */
 export class Sound {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
+  private sfx!: GainNode;
   private noise!: AudioBuffer;
   private engineFilter!: BiquadFilterNode;
   private engineGain!: GainNode;
@@ -28,7 +28,6 @@ export class Sound {
   private track: TrackName | null = 'title';
   private nextPull = 0;
   private nextFuel = 0;
-  mode: SoundMode = MODES.find((m) => m === store.get(MODE_KEY)) ?? 'all';
 
   /** Must be called from a user gesture (iOS). */
   unlock() {
@@ -40,7 +39,7 @@ export class Sound {
     const ctx = new AC();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = this.mode === 'off' ? 0 : MASTER;
+    this.master.gain.value = settings.muted ? 0 : MASTER;
     // A limiter keeps explosions, guns and music together from clipping.
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -10;
@@ -48,8 +47,11 @@ export class Sound {
     limiter.attack.value = 0.003;
     limiter.release.value = 0.2;
     this.master.connect(limiter).connect(ctx.destination);
+    this.sfx = ctx.createGain();
+    this.sfx.gain.value = level(settings.effects);
+    this.sfx.connect(this.master);
     this.musicGain = ctx.createGain();
-    this.musicGain.gain.value = this.mode === 'all' ? MUSIC : 0;
+    this.musicGain.gain.value = MUSIC * level(settings.music);
     this.musicGain.connect(this.master);
 
     const len = ctx.sampleRate * 2;
@@ -66,7 +68,7 @@ export class Sound {
     this.engineFilter.frequency.value = 400;
     this.engineGain = ctx.createGain();
     this.engineGain.gain.value = 0;
-    src.connect(this.engineFilter).connect(this.engineGain).connect(this.master);
+    src.connect(this.engineFilter).connect(this.engineGain).connect(this.sfx);
     src.start();
     this.hum = ctx.createOscillator();
     this.hum.type = 'sawtooth';
@@ -84,7 +86,7 @@ export class Sound {
     this.lockOsc.type = 'sine';
     this.lockGain = ctx.createGain();
     this.lockGain.gain.value = 0;
-    this.lockOsc.connect(this.lockGain).connect(this.master);
+    this.lockOsc.connect(this.lockGain).connect(this.sfx);
     this.lockOsc.start();
     this.warnOsc = ctx.createOscillator();
     this.warnOsc.type = 'square';
@@ -93,7 +95,7 @@ export class Sound {
     const warnFilter = ctx.createBiquadFilter();
     warnFilter.type = 'lowpass';
     warnFilter.frequency.value = 2200;
-    this.warnOsc.connect(warnFilter).connect(this.warnGain).connect(this.master);
+    this.warnOsc.connect(warnFilter).connect(this.warnGain).connect(this.sfx);
     this.warnOsc.start();
 
     // Air over the canopy (rises with speed and hard turns) and fuel flowing.
@@ -106,7 +108,7 @@ export class Sound {
       f.frequency.value = freq;
       const g = ctx.createGain();
       g.gain.value = 0;
-      s.connect(f).connect(g).connect(this.master);
+      s.connect(f).connect(g).connect(this.sfx);
       s.start(0, Math.random());
       return [f, g];
     };
@@ -125,32 +127,45 @@ export class Sound {
     this.music?.play(track);
   }
 
+  private get musicOn() {
+    return !settings.muted && settings.music > 0;
+  }
+
   /** Call every frame. `intense` brings in the full band. */
   update(intense: boolean) {
-    if (!this.music || this.mode !== 'all' || this.ctx!.state !== 'running') return;
+    if (!this.music || !this.musicOn || this.ctx!.state !== 'running') return;
     this.music.intense = intense;
     this.music.update();
   }
 
-  /** Everything -> effects only -> silent -> everything. */
-  cycleMode() {
-    this.mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
-    store.set(MODE_KEY, this.mode);
+  /** Follow the volume and mute settings. */
+  applyVolume() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this.master.gain.setTargetAtTime(this.mode === 'off' ? 0 : MASTER, t, 0.03);
+    this.master.gain.setTargetAtTime(settings.muted ? 0 : MASTER, t, 0.03);
+    this.sfx.gain.setTargetAtTime(level(settings.effects), t, 0.03);
     this.musicGain.gain.cancelScheduledValues(t);
-    this.musicGain.gain.setTargetAtTime(this.mode === 'all' ? MUSIC : 0, t, 0.05);
+    this.musicGain.gain.setTargetAtTime(MUSIC * level(settings.music), t, 0.05);
+  }
+
+  /** Cut everything that sounds continuously, so only the music is left. */
+  hush() {
+    this.tones(0, false, false);
+    this.engine(0, false, false);
+    this.wind(0, 0, false);
+    this.rain(false);
+    this.fuelFlow(false);
   }
 
   /** Dip the music for a moment so a big bang reads. */
   private duck() {
-    if (!this.ctx || this.mode !== 'all') return;
+    if (!this.ctx || !this.musicOn) return;
     const t = this.ctx.currentTime;
     const g = this.musicGain.gain;
     g.cancelScheduledValues(t);
-    g.setTargetAtTime(MUSIC * 0.4, t, 0.02);
-    g.setTargetAtTime(MUSIC, t + 0.25, 0.35);
+    const full = MUSIC * level(settings.music);
+    g.setTargetAtTime(full * 0.4, t, 0.02);
+    g.setTargetAtTime(full, t + 0.25, 0.35);
   }
 
   // ---- one-shots ----
@@ -167,7 +182,7 @@ export class Sound {
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(vol, t + 0.005);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g).connect(this.master);
+    o.connect(g).connect(this.sfx);
     o.start(t);
     o.stop(t + dur + 0.02);
   }
@@ -225,8 +240,8 @@ export class Sound {
     if (ctx.createStereoPanner) {
       const p = ctx.createStereoPanner();
       p.pan.value = Math.max(-0.9, Math.min(0.9, pan));
-      g.connect(p).connect(this.master);
-    } else g.connect(this.master);
+      g.connect(p).connect(this.sfx);
+    } else g.connect(this.sfx);
     src.start(t, Math.random());
     src.stop(t + 1.05);
   }
@@ -305,7 +320,7 @@ export class Sound {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.5, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
-    src.connect(f).connect(g).connect(this.master);
+    src.connect(f).connect(g).connect(this.sfx);
     src.start(t, Math.random());
     src.stop(t + 1.2);
   }
@@ -348,7 +363,7 @@ export class Sound {
     const g = ctx.createGain();
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    src.connect(f).connect(g).connect(this.master);
+    src.connect(f).connect(g).connect(this.sfx);
     src.start(t, Math.random() * 1.5);
     src.stop(t + dur + 0.05);
   }

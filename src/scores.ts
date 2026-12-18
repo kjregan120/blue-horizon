@@ -1,0 +1,43 @@
+import { store } from './store';
+
+/** One campaign run: it keeps its place in the table as its score grows. */
+export interface Run {
+  id: number;
+  score: number;
+  /** Furthest mission reached, 1-4; 0 if unknown. */
+  mission: number;
+}
+
+const KEY = 'blue-horizon-scores';
+const SIZE = 5;
+
+function load(): Run[] {
+  let list: Run[] = [];
+  try {
+    const saved = JSON.parse(store.get(KEY) ?? '[]');
+    if (Array.isArray(saved)) {
+      list = saved.filter((r) => r && [r.id, r.score, r.mission].every(Number.isFinite) && r.score > 0);
+    }
+  } catch {
+    // Unreadable: start a new table.
+  }
+  if (!list.length) {
+    // Before there was a table, only the best score was saved.
+    const old = Number(store.get('blue-horizon-best'));
+    if (old > 0) list.push({ id: -1, score: old, mission: 0 });
+  }
+  return list.sort((a, b) => b.score - a.score).slice(0, SIZE);
+}
+
+let runs = load();
+
+export const topRuns = (): readonly Run[] => runs;
+
+/** Add or update a run. Returns its place in the table (0 = best), or -1 if it didn't make it. */
+export function recordRun(run: Run): number {
+  if (run.score > 0) {
+    runs = [...runs.filter((r) => r.id !== run.id), run].sort((a, b) => b.score - a.score).slice(0, SIZE);
+    store.set(KEY, JSON.stringify(runs));
+  }
+  return runs.findIndex((r) => r.id === run.id);
+}

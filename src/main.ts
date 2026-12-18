@@ -14,6 +14,8 @@ import { Approach, Refuel } from './ops';
 import { LOADOUTS, MISSIONS, type Loadout, type Mission } from './missions';
 import { Terrain } from './terrain';
 import { store } from './store';
+import { saveSettings, settings } from './settings';
+import { recordRun, topRuns } from './scores';
 
 type GameState = 'title' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
@@ -31,7 +33,6 @@ const BOSS_BONUS = 5000;
 const REFUEL_BONUS = 500;
 const LANDING_BONUS: Record<string, number> = { A: 3000, B: 2000, C: 1000, D: 500 };
 const MISSILE_HIT = 10; // damage a player missile does to a bandit
-const BEST_KEY = 'blue-horizon-best';
 const UNLOCK_KEY = 'blue-horizon-unlocked';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -51,7 +52,16 @@ const touchEl = $('touch');
 const missileBtn = $('btn-missile');
 
 const lowEnd = (navigator.hardwareConcurrency ?? 8) <= 4;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2, powerPreference: 'high-performance' });
+function makeRenderer() {
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: devicePixelRatio < 2, powerPreference: 'high-performance' });
+  } catch (e) {
+    titleEl.hidden = true;
+    $('nogl').hidden = false;
+    throw e;
+  }
+}
+const renderer = makeRenderer();
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(62, 1, 1, 14000);
 
@@ -103,6 +113,7 @@ let loadout: Loadout = LOADOUTS[1];
 let targets: Enemy[] = enemies.list;
 
 let score = 0;
+let runId = 0; // when this run began; marks it in the score table
 let wave = 0; // overall difficulty, counts up through the mission
 let leg = 0;
 let legWave = 0;
@@ -172,7 +183,7 @@ function setQuality(q: number) {
   resize();
 }
 function watchFrameRate(realDt: number) {
-  if (qualityLocked || realDt > 0.25) return; // a stall or a hidden tab, not a trend
+  if (settings.picture !== 'auto' || qualityLocked || realDt > 0.25) return; // a stall or a hidden tab, not a trend
   slowT += realDt;
   slowFrames++;
   if (slowT < 3) return;
@@ -183,6 +194,13 @@ function watchFrameRate(realDt: number) {
     qualityLocked = true;
     setQuality(0);
   } else if (quality < 3) setQuality(quality + 1);
+}
+
+/** Auto starts at full quality and lets `watchFrameRate` step down. */
+function applyPicture() {
+  qualityLocked = false;
+  slowT = slowFrames = 0;
+  setQuality({ auto: 0, high: 0, medium: 2, low: 3 }[settings.picture]);
 }
 
 function buzzPhone(ms: number) {
@@ -205,19 +223,30 @@ function resize() {
   fx.setViewport(h * dpr, camera.fov);
 }
 addEventListener('resize', resize);
-resize();
+applyPicture();
 
 function flash(text: string, seconds = 2.2) {
   message = text;
   messageAlpha = seconds;
 }
 
-function best() {
-  return Number(store.get(BEST_KEY) ?? 0) || 0;
+const runLists = document.querySelectorAll<HTMLElement>('.runs');
+function listRuns() {
+  const html = topRuns().map((r, i) =>
+    `<li${r.id === runId ? ' class="now"' : ''}><span>${i + 1}</span><b>${r.score}</b><span>${r.mission ? `MISSION ${r.mission}` : ''}</span></li>`).join('');
+  runLists.forEach((el) => (el.innerHTML = html));
+}
+/** Save the score so far. True if this run is now the best one. */
+function saveRun() {
+  const place = recordRun({ id: runId, score, mission: missionIndex + 1 });
+  showBest();
+  return place === 0;
 }
 function showBest() {
-  const b = best();
-  bestEl.textContent = b > 0 ? `BEST ${b}` : '';
+  const top = topRuns()[0];
+  bestEl.textContent = top ? `BEST ${top.score}` : '';
+  $('btn-scores').hidden = !top;
+  listRuns();
 }
 showBest();
 
@@ -261,6 +290,7 @@ function applyMission(index: number) {
 function showLoadout(fresh: boolean) {
   if (fresh) {
     score = 0;
+    runId = Date.now();
     lives = START_LIVES;
   }
   missionRow.hidden = !fresh;
@@ -309,6 +339,8 @@ function startMission(pick: Loadout) {
   afterFn = null;
   phase = 'leg';
   state = 'flight';
+  input.recenter();
+  touchEl.classList.toggle('tilt', input.tilting);
   sound.play(mission.music);
   flash(`MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
   for (const o of [titleEl, loadoutEl, overEl, resultsEl]) o.hidden = true;
@@ -519,9 +551,7 @@ function showResults() {
   const grade = approach.grade || 'CRASH';
   const landBonus = LANDING_BONUS[grade] ?? 0;
   score += landBonus;
-  const isBest = score > best();
-  if (isBest) store.set(BEST_KEY, String(score));
-  showBest();
+  const isBest = saveRun();
   sound.play('title');
   if (grade !== 'CRASH') sound.fanfare();
   const last = missionIndex >= MISSIONS.length - 1;
@@ -642,8 +672,7 @@ function gameOver() {
   approach.end();
   refuel.end();
   afterFn = null;
-  if (score > best()) store.set(BEST_KEY, String(score));
-  showBest();
+  saveRun();
   overScoreEl.textContent = `SCORE ${score}`;
   showOverlay(overEl);
   sound.play('title');
@@ -687,29 +716,132 @@ function enemyTryFire(e: Enemy, dir?: THREE.Vector3) {
 
 // ---------------------------------------------------------------- overlays and input
 
-const soundBtns = document.querySelectorAll<HTMLButtonElement>('.sound-btn');
-function showSoundMode() {
-  const label = { all: 'SOUND: ON', sfx: 'SOUND: EFFECTS ONLY', off: 'SOUND: OFF' }[sound.mode];
-  soundBtns.forEach((b) => (b.textContent = label));
+/** A press on a small button must not also start or resume the game behind it. */
+function onPress(btn: HTMLElement, fn: () => void) {
+  btn.addEventListener('pointerup', (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
+    if (e.detail > 0) btn.blur(); // a mouse click: keep Space and Enter for the game
+    fn();
+  });
 }
-missionBtns.forEach((b, i) => b.addEventListener('pointerup', () => pickMission(i)));
+
+const soundBtns = document.querySelectorAll<HTMLButtonElement>('.sound-btn');
+function showSound() {
+  soundBtns.forEach((b) => (b.textContent = settings.muted ? 'SOUND: OFF' : 'SOUND: ON'));
+}
+showSound();
+function toggleSound() {
+  settings.muted = !settings.muted;
+  soundChanged();
+}
+function soundChanged() {
+  saveSettings();
+  sound.applyVolume();
+  showSound();
+}
+soundBtns.forEach((b) => onPress(b, () => {
+  if (state !== 'paused') sound.unlock();
+  toggleSound();
+}));
+missionBtns.forEach((b, i) => onPress(b, () => pickMission(i)));
 world.storm.onThunder = (near) => sound.thunder(near);
 
-function cycleSound() {
-  sound.cycleMode();
-  showSoundMode();
+// Settings and the score table open on top of the title or pause screen.
+let panel: HTMLElement | null = null;
+const settingsEl = $('settings');
+const noteEl = $('set-note');
+const segments = [...settingsEl.querySelectorAll<HTMLElement>('.seg')];
+const sliders = [...settingsEl.querySelectorAll<HTMLInputElement>('input')];
+
+function showSettings() {
+  for (const seg of segments) {
+    const value = settings[seg.dataset.set as 'steer' | 'stickUp' | 'picture'];
+    for (const b of seg.querySelectorAll('button')) {
+      b.classList.toggle('on', b.dataset.value === value);
+      b.setAttribute('aria-pressed', String(b.dataset.value === value));
+    }
+  }
+  for (const s of sliders) s.value = String(settings[s.dataset.volume as 'music' | 'effects']);
+  touchEl.classList.toggle('tilt', input.tilting);
 }
-showSoundMode();
-soundBtns.forEach((b) => b.addEventListener('pointerup', (e) => {
-  e.stopPropagation(); // don't also start or resume the game
-  if (state !== 'paused') sound.unlock();
-  cycleSound();
-}));
+function openPanel(el: HTMLElement) {
+  panel = el;
+  el.hidden = false;
+  if (el === settingsEl) {
+    noteEl.textContent = '';
+    showSettings();
+  }
+  // Volume changes should be heard, even while the game itself is paused.
+  if (state === 'paused') sound.hush();
+  sound.unlock();
+}
+function closePanel() {
+  if (!panel) return;
+  panel.hidden = true;
+  panel = null;
+  if (state === 'paused') sound.suspend();
+}
+document.querySelectorAll<HTMLElement>('.settings-btn').forEach((b) => onPress(b, () => openPanel(settingsEl)));
+onPress($('btn-scores'), () => {
+  listRuns();
+  openPanel($('scores'));
+});
+document.querySelectorAll<HTMLElement>('.panel .close').forEach((b) => onPress(b, closePanel));
+
+for (const s of sliders) {
+  s.addEventListener('input', () => {
+    settings[s.dataset.volume as 'music' | 'effects'] = Number(s.value);
+    settings.muted = false; // moving a slider means you want to hear it
+    soundChanged();
+    if (s.dataset.volume === 'effects') sound.ui();
+  });
+}
+for (const seg of segments) {
+  for (const b of seg.querySelectorAll('button')) {
+    onPress(b, () => {
+      noteEl.textContent = '';
+      (settings as unknown as Record<string, string>)[seg.dataset.set!] = b.dataset.value!;
+      if (seg.dataset.set === 'picture') applyPicture();
+      if (seg.dataset.set === 'steer' && settings.steer === 'tilt') void tryTilt();
+      saveSettings();
+      showSettings();
+      sound.ui();
+    });
+  }
+}
+async function tryTilt() {
+  const ok = await input.startTilt();
+  if (settings.steer !== 'tilt') return; // changed back while we waited
+  if (!ok) {
+    settings.steer = 'stick';
+    saveSettings();
+  }
+  noteEl.textContent = ok
+    ? 'Turn to bank, lean to climb or dive. Tap the left side to recenter.'
+    : 'No tilt sensor available here, so the joystick stays on.';
+  showSettings();
+}
+// Only phones and tablets can be tilted.
+$('set-steer').hidden = !matchMedia('(pointer: coarse)').matches;
+input.onRecenter = () => flash('RECENTERED', 1);
+
+// Quitting loses the mission, so it takes two presses.
+const quitBtn = $('btn-quit');
+let quitArmed = false;
+function armQuit(on: boolean) {
+  quitArmed = on;
+  quitBtn.textContent = on ? 'PRESS AGAIN TO QUIT' : 'QUIT';
+}
+onPress(quitBtn, () => {
+  if (quitArmed) quit();
+  else armQuit(true);
+});
 $('btn-pause').addEventListener('pointerup', () => pause());
 
-/** First tap: unlock audio, go fullscreen and landscape on phones. */
+/** First tap: unlock audio, wake the tilt sensor, go fullscreen and landscape on phones. */
 function wakeFromGesture() {
   sound.unlock();
+  if (settings.steer === 'tilt' && !input.tilting) void input.startTilt();
   const el = document.documentElement;
   if (matchMedia('(pointer: coarse)').matches && el.requestFullscreen && !document.fullscreenElement) {
     el.requestFullscreen({ navigationUI: 'hide' })
@@ -743,11 +875,16 @@ for (const btn of loadoutEl.querySelectorAll<HTMLButtonElement>('button[data-loa
 addEventListener('keydown', (e) => {
   if (e.repeat) return;
   if (e.code === 'KeyM') {
-    cycleSound();
+    toggleSound();
     if (state === 'flight') flash(soundBtns[0].textContent!, 1.2);
     return;
   }
+  if (panel) {
+    if (e.code === 'Escape') closePanel();
+    return;
+  }
   const go = e.code === 'Enter' || e.code === 'Space';
+  if (go && e.target instanceof HTMLButtonElement) return; // pressing that button, not starting
   if (state === 'title' && go) {
     wakeFromGesture();
     showLoadout(true);
@@ -770,12 +907,33 @@ function pause() {
   stateBeforePause = state;
   state = 'paused';
   pauseEl.hidden = false;
+  armQuit(false);
   sound.suspend();
 }
 function resume() {
   state = stateBeforePause;
   pauseEl.hidden = true;
+  input.recenter();
+  touchEl.classList.toggle('tilt', input.tilting);
   sound.resume();
+  last = performance.now();
+}
+/** Back to the title; the score so far still counts. */
+function quit() {
+  saveRun();
+  pauseEl.hidden = true;
+  approach.end();
+  refuel.end();
+  boss.hide();
+  clearCombat();
+  afterFn = fadeThen = null;
+  fade = fadeDir = 0;
+  messageAlpha = shake = damageFlash = 0;
+  applyMission(missionIndex);
+  state = 'title';
+  showOverlay(titleEl);
+  sound.resume();
+  sound.play('title');
   last = performance.now();
 }
 pauseEl.addEventListener('pointerup', resume);
@@ -783,7 +941,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     pause();
     sound.suspend(); // menus have music too
-  } else if (state !== 'paused') sound.resume();
+  } else if (state !== 'paused' || panel) sound.resume();
 });
 
 // Fill the loadout cards from the data.
@@ -814,7 +972,10 @@ function frame(now: number) {
   const realDt = (now - last) / 1000;
   const dt = Math.min(0.05, realDt);
   last = now;
-  if (state === 'paused') return;
+  if (state === 'paused') {
+    if (panel) sound.update(true);
+    return;
+  }
   time += dt;
   watchFrameRate(realDt);
 
@@ -1067,7 +1228,7 @@ requestAnimationFrame(frame);
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
     player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
-    get: () => ({ state, phase, missionIndex, unlocked, score, wave, leg, legWave, armor, fuel, lives, missilesLeft, flaresLeft, shield, kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
+    settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor, fuel, lives, missilesLeft, flaresLeft, shield, kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (armor = a),
     setFuel: (f: number) => (fuel = f),
     killAll: () => enemies.list.forEach((e) => e.alive && destroyEnemy(e, worth(e, 100))),

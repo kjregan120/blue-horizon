@@ -1,6 +1,13 @@
+import { settings } from './settings';
+
+const TILT_BANK = 28; // degrees of phone tilt for full stick
+const TILT_PITCH = 20;
+const DEG = 180 / Math.PI;
+
 /**
  * Unified input. `x` = bank (-1 left .. 1 right), `y` = pitch (-1 nose down .. 1 nose up).
  * Phones: floating joystick on the left half, GUN / BOOST buttons on the right.
+ * Or tilt: turn the phone like a wheel to bank, lean its top toward you to climb.
  * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost.
  */
 export class Input {
@@ -8,7 +15,8 @@ export class Input {
   y = 0;
   fire = false;
   boost = false;
-  invertPitch = false;
+  /** Tilt steering was set level again by a tap on the left side. */
+  onRecenter: (() => void) | null = null;
   /** One-shot presses, cleared by `take*()`. */
   private missileQueued = false;
   private flareQueued = false;
@@ -21,6 +29,14 @@ export class Input {
   private stickId: number | null = null;
   private ox = 0;
   private oy = 0;
+  // Tilt: raw bank and lean in degrees, and the lean the player holds as level.
+  private tiltBank = 0;
+  private tiltLean = 0;
+  private level: number | null = null;
+  private tiltSeen = false;
+  private listening = false;
+  private tx = 0;
+  private ty = 0;
   private fireTouch = false;
   private boostTouch = false;
 
@@ -31,7 +47,9 @@ export class Input {
 
   constructor() {
     addEventListener('keydown', (e) => {
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      // Leave keys alone on buttons and sliders, so menus work from the keyboard.
+      const onControl = e.target instanceof HTMLButtonElement || e.target instanceof HTMLInputElement;
+      if (!onControl && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
       if (!e.repeat && (e.code === 'KeyF' || e.code === 'KeyL')) this.missileQueued = true;
       if (!e.repeat && (e.code === 'KeyR' || e.code === 'Semicolon')) this.flareQueued = true;
       this.keys.add(e.code);
@@ -58,11 +76,65 @@ export class Input {
     this.touchRoot.hidden = false;
   }
 
+  /** Steering by tilt right now? Without sensor readings the joystick keeps working. */
+  get tilting() {
+    return settings.steer === 'tilt' && this.tiltSeen;
+  }
+
+  /**
+   * Start listening to the motion sensor; call from a tap (iPhones ask permission).
+   * Resolves false if this device or page has no sensor to offer.
+   */
+  async startTilt(): Promise<boolean> {
+    if (typeof DeviceOrientationEvent === 'undefined') return false;
+    const ask = (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> }).requestPermission;
+    if (ask && !this.tiltSeen) {
+      try {
+        if ((await ask.call(DeviceOrientationEvent)) !== 'granted') return false;
+      } catch {
+        return false;
+      }
+    }
+    if (!this.listening) {
+      this.listening = true;
+      addEventListener('deviceorientation', (e) => this.readTilt(e));
+    }
+    for (let i = 0; i < 10 && !this.tiltSeen; i++) await new Promise((r) => setTimeout(r, 100));
+    return this.tiltSeen;
+  }
+
+  /** However the phone is held now becomes level flight. */
+  recenter() {
+    this.level = null;
+    this.tx = this.ty = 0;
+  }
+
+  private readTilt(e: DeviceOrientationEvent) {
+    if (e.beta === null || e.gamma === null) return;
+    // Which way is up, first along the phone's own axes, then along the screen's.
+    const b = e.beta / DEG;
+    const g = e.gamma / DEG;
+    const ux = -Math.cos(b) * Math.sin(g);
+    const uy = Math.sin(b);
+    const uz = Math.cos(b) * Math.cos(g);
+    const a = (screen.orientation?.angle ?? Number(window.orientation ?? 0)) / DEG;
+    const right = ux * Math.cos(a) - uy * Math.sin(a);
+    const up = ux * Math.sin(a) + uy * Math.cos(a);
+    this.tiltBank = -Math.asin(Math.max(-1, Math.min(1, right))) * DEG;
+    this.tiltLean = Math.atan2(uz, up) * DEG;
+    this.tiltSeen = true;
+  }
+
   private radius() {
     return Math.min(66, innerHeight * 0.14);
   }
 
   private stickDown(e: PointerEvent) {
+    if (this.tilting) {
+      this.recenter();
+      this.onRecenter?.();
+      return;
+    }
     if (this.stickId !== null) return;
     this.stickId = e.pointerId;
     this.zone.setPointerCapture(e.pointerId);
@@ -139,15 +211,27 @@ export class Input {
     this.kx += (tx - this.kx) * ramp;
     this.ky += (ty - this.ky) * ramp;
 
-    const touching = this.stickId !== null;
-    const rx = touching ? this.sx : this.kx;
-    const ry = touching ? this.sy : this.ky;
-    this.x = shape(rx);
-    this.y = shape(ry) * (this.invertPitch ? -1 : 1);
+    const up = settings.stickUp === 'dive' ? -1 : 1;
+    if (this.tilting && !tx && !ty) {
+      this.level ??= this.tiltLean;
+      // Leaning the top of the phone toward you looks up, like moving a window.
+      const lean = ((this.level - this.tiltLean + 540) % 360) - 180;
+      const ease = Math.min(1, dt * 14);
+      this.tx += (clamp(this.tiltBank / TILT_BANK) - this.tx) * ease;
+      this.ty += (clamp(lean / TILT_PITCH) - this.ty) * ease;
+      this.x = shape(this.tx);
+      this.y = shape(this.ty);
+    } else {
+      const touching = this.stickId !== null;
+      this.x = shape(touching ? this.sx : this.kx);
+      this.y = shape(touching ? this.sy : this.ky) * up;
+    }
     this.fire = this.fireTouch || k.has('Space') || k.has('KeyJ');
     this.boost = this.boostTouch || k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyK');
   }
 }
+
+const clamp = (v: number) => Math.max(-1, Math.min(1, v));
 
 /** Dead zone plus a gentle curve for fine aiming near center. */
 function shape(v: number) {
