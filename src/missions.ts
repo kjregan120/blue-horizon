@@ -1,4 +1,8 @@
 import { PLAYER_MSL, type Spec } from './missiles';
+import type { MoodName } from './moods';
+import type { PaletteName } from './terrain';
+import type { TrackName } from './music';
+import type { BossKind } from './boss';
 
 /** Missile types offered on the loadout screen: trade range for count. */
 export interface Loadout {
@@ -42,18 +46,51 @@ export const LOADOUTS: Loadout[] = [
 export interface Mission {
   name: string;
   briefing: string;
-  /** Each leg is a list of wave sizes; the tanker meets you between legs. */
-  legs: number[][];
+  /** Waves as strings of bandit kinds (see enemies.ts); the tanker meets you between legs. */
+  legs: string[][];
+  boss: BossKind;
   bossHp: number;
-  escorts: number;
+  escorts: string;
+  mood: MoodName;
+  palette: PaletteName;
+  /** Corner of the endless map this mission is flown over. */
+  region: [number, number];
+  music: TrackName;
+  /** Added to the wave number: faster, sharper bandits that are worth more. */
+  rank: number;
+  /** Most enemy missiles in the air at once. */
+  maxMissiles: number;
+  /** Gusts while refueling and landing. */
+  wind: number;
 }
 
 export const MISSIONS: Mission[] = [
   {
     name: 'OPEN WATER',
     briefing: 'Clear three waves, meet the tanker, clear two more, sink the destroyer, then land on the carrier.',
-    legs: [[3, 4, 5], [5, 6]],
-    bossHp: 100,
-    escorts: 3,
+    legs: [['FFF', 'FFFF', 'FFFFF'], ['FFFFF', 'FFFFFF']],
+    boss: 'ship', bossHp: 100, escorts: 'FFF',
+    mood: 'noon', palette: 'green', region: [0, 0], music: 'combat', rank: 0, maxMissiles: 3, wind: 1,
+  },
+  {
+    name: 'RED COAST',
+    briefing: 'Sunset over the desert. DARTS are fast but fragile: guns are enough. Then silence the coastal battery.',
+    legs: [['FFFF', 'DDD', 'FFFDD'], ['DDDD', 'FFFFDD']],
+    boss: 'battery', bossHp: 120, escorts: 'FFD',
+    mood: 'sunset', palette: 'desert', region: [-30000, -30000], music: 'combat', rank: 1, maxMissiles: 3, wind: 1.1,
+  },
+  {
+    name: 'COLD MOON',
+    briefing: 'A night raid over the ice. HEAVIES take two missiles and shoot from far out. The airbase launches jets until you flatten it.',
+    legs: [['FFFF', 'FFH', 'DDH'], ['FFDD', 'HH', 'FDDH']],
+    boss: 'airbase', bossHp: 140, escorts: 'FF',
+    mood: 'night', palette: 'ice', region: [-6000, -24000], music: 'raid', rank: 2, maxMissiles: 3, wind: 1.25,
+  },
+  {
+    name: 'STORM FRONT',
+    briefing: 'Into the storm. ACES drop flares that beat your first missile. Find their command jet and bring it down.',
+    legs: [['FFDD', 'AFF', 'DDDH'], ['AFH', 'AA', 'AHDD']],
+    boss: 'jet', bossHp: 160, escorts: 'FFA',
+    mood: 'storm', palette: 'green', region: [-24000, 42000], music: 'raid', rank: 3, maxMissiles: 4, wind: 1.6,
   },
 ];

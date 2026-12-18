@@ -1,7 +1,6 @@
 import * as THREE from 'three';
-import { colorize, makeJetGeometry, mergeNonIndexed, type Player } from './player';
-import { Enemy } from './enemies';
-import { radialTexture, type Effects } from './fx';
+import { colorize, makeJetGeometry, mergeNonIndexed } from './player';
+import { radialTexture } from './fx';
 
 /** Build one flat-shaded mesh from coloured parts. */
 function build(parts: [THREE.BufferGeometry, THREE.ColorRepresentation][]) {
@@ -113,7 +112,7 @@ export function makeTanker() {
   return group;
 }
 
-// ---------------------------------------------------------------- destroyer (boss)
+// ---------------------------------------------------------------- mission targets
 
 export function makeDestroyerGeometry() {
   return build([
@@ -135,116 +134,112 @@ export function makeDestroyerGeometry() {
   ]);
 }
 
-const toP = new THREE.Vector3();
-const launch = new THREE.Vector3();
+function tube(back: number, front: number, len: number, x: number, y: number, z: number, sides = 8) {
+  const g = new THREE.CylinderGeometry(back, front, len, sides);
+  g.rotateX(Math.PI / 2); // +y end (back) goes to +z
+  g.translate(x, y, z);
+  return g;
+}
 
-/**
- * The mission's big target: a destroyer steaming slowly across the sea. It wears
- * an Enemy so guns, missiles, lock-on and the radar treat it like any bandit.
- */
-export class Boss {
-  e: Enemy;
-  maxHp = 100;
-  sinking = 0; // seconds since it was destroyed
-  private heading = 0;
-  private fireCooldown = 6;
-  private smokeT = 0;
-  private turnCool = 0;
+function drum(top: number, bottom: number, h: number, x: number, y: number, z: number, sides = 10) {
+  const g = new THREE.CylinderGeometry(top, bottom, h, sides);
+  g.translate(x, y + h / 2, z);
+  return g;
+}
 
-  constructor(scene: THREE.Scene, private fx: Effects) {
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.2, flatShading: true });
-    this.e = new Enemy(makeDestroyerGeometry(), mat);
-    this.e.boss = true;
-    this.e.radius = 40;
-    this.e.speed = 7;
-    scene.add(this.e.mesh);
+/** A flat swept wing pair: root chord z0..z1, tip chord z2..z3 at `span`. */
+function wings(span: number, z0: number, z1: number, z2: number, z3: number, y: number, thick: number) {
+  const s = new THREE.Shape();
+  s.moveTo(-span, z2);
+  s.lineTo(0, z0);
+  s.lineTo(span, z2);
+  s.lineTo(span, z3);
+  s.lineTo(0, z1);
+  s.lineTo(-span, z3);
+  s.closePath();
+  const g = new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: false });
+  g.rotateX(Math.PI / 2);
+  g.translate(0, y + thick / 2, 0);
+  return g;
+}
+
+/** Coastal battery: a concrete fort with three big guns, launchers and a radar. Base at y = 0. */
+export function makeBatteryGeometry() {
+  const parts: [THREE.BufferGeometry, THREE.ColorRepresentation][] = [
+    [drum(62, 74, 22, 0, -16, 0, 8), '#8b8378'],
+    [drum(44, 50, 8, 0, 6, 0, 8), '#776f65'],
+    [box(26, 12, 20, 0, 19, 4), '#69625a'],
+    [box(22, 3, 4, 0, 21, -6.5), '#23272b'],
+    [drum(1, 1, 16, 8, 25, 8, 6), '#4a4e52'],
+    [box(16, 7, 1.2, 8, 42, 8), '#c24b36'],
+  ];
+  for (const a of [-0.9, 0, 0.9]) {
+    const x = Math.sin(a) * 40;
+    const z = -Math.cos(a) * 40;
+    parts.push([drum(8, 9, 10, x, 8, z, 8), '#565e57']);
+    const gun = new THREE.CylinderGeometry(1.2, 1.5, 28, 6);
+    gun.rotateX(-Math.PI / 2 + 0.35);
+    gun.translate(0, 19, -14);
+    gun.rotateY(-a);
+    gun.translate(x, 0, z);
+    parts.push([gun, '#2e3338']);
   }
+  for (const x of [-30, 30]) parts.push([box(9, 6, 12, x, 17, 24), '#8a5a4a'], [box(7, 2, 10, x, 21, 24), '#d9d4c8']);
+  return build(parts);
+}
 
-  get alive() {
-    return this.e.alive;
+/** Airbase: hangars at the centre, with a runway, tower and fuel tanks. Base at y = 0. */
+export function makeAirbaseGeometry() {
+  const parts: [THREE.BufferGeometry, THREE.ColorRepresentation][] = [
+    [box(52, 12, 760, 75, -5, 0), '#3c4248'],
+    [box(120, 12, 190, 0, -5.2, 0), '#4b5157'],
+    [drum(5, 6, 26, -12, 0, 78, 8), '#9aa4ad'],
+    [drum(10, 7, 8, -12, 26, 78, 8), '#2b4a5c'],
+    [drum(11, 11, 1.5, -12, 34, 78, 8), '#c24b36'],
+    [drum(1, 1, 14, -45, 0, -78, 6), '#4a4e52'],
+    [box(18, 8, 1.5, -45, 18, -78), '#c24b36'],
+  ];
+  for (let z = -350; z <= 350; z += 50) parts.push([box(2, 0.4, 26, 75, 1.2, z), '#f2f2ea']);
+  for (const x of [52, 98]) for (let z = -370; z <= 370; z += 40) parts.push([box(1.6, 1.6, 1.6, x, 1.6, z), '#ffd27a']);
+  for (const z of [-46, 0, 46]) {
+    const roof = new THREE.CylinderGeometry(17, 17, 44, 14);
+    roof.rotateZ(Math.PI / 2);
+    roof.translate(-16, 0, z);
+    parts.push([roof, '#78838d'], [box(1, 12, 22, 6.2, 6, z), '#23272b']);
   }
+  for (const z of [-30, -8, 14]) parts.push([drum(9, 9, 11, -50, 0, z, 10), '#c9ccc6'], [drum(9.3, 9.3, 1, -50, 11, z, 10), '#c24b36']);
+  return build(parts);
+}
 
-  /** Put the ship on the water at (x, z), crossing the player's path. */
-  spawn(player: Player, hp: number, x: number, z: number) {
-    const e = this.e;
-    this.heading = player.heading + Math.PI / 2 + (Math.random() - 0.5) * 0.8;
-    e.pos.set(x, 9, z);
-    e.dir.set(-Math.sin(this.heading), 0, -Math.cos(this.heading));
-    e.hp = this.maxHp = hp;
-    e.alive = true;
-    e.flash = 0;
-    e.mesh.visible = true;
-    e.mesh.rotation.set(0, this.heading, 0);
-    this.sinking = 0;
-    this.fireCooldown = 5;
-  }
+/** Heavy bomber-like bandit, nose along -Z, about 24 m long. */
+export function makeHeavyGeometry() {
+  const parts: [THREE.BufferGeometry, THREE.ColorRepresentation][] = [
+    [tube(1.5, 1.9, 17, 0, 0, 0), '#5c6650'],
+    [tube(1.9, 0.5, 4.5, 0, 0, -10.6), '#4b5442'],
+    [box(1.8, 1, 3, 0, 1.6, -7), '#1d2a38'],
+    [wings(13, -4, 3.5, 1, 4, 0.4, 0.5), '#6b765d'],
+    [wings(5, 6.5, 9, 8, 9.6, 0.6, 0.3), '#6b765d'],
+    [box(0.3, 4.4, 3.2, -2.2, 2.6, 8), '#b3403a'],
+    [box(0.3, 4.4, 3.2, 2.2, 2.6, 8), '#b3403a'],
+  ];
+  for (const x of [-7.5, -4.2, 4.2, 7.5]) parts.push([tube(0.75, 0.9, 4.6, x, -0.8, 0.5, 7), '#31373d']);
+  return build(parts);
+}
 
-  hide() {
-    this.e.alive = false;
-    this.e.mesh.visible = false;
-    this.sinking = 0;
-  }
-
-  /** Destroyed: burn and sink for a few seconds. */
-  destroy() {
-    this.e.alive = false;
-    this.sinking = 0.001;
-  }
-
-  /** `tryFire(dir)` launches a surface-to-air missile; returns whether it left the rail. */
-  update(dt: number, player: Player, tryFire: (from: Enemy, dir: THREE.Vector3) => boolean, ground: (x: number, z: number) => number) {
-    const e = this.e;
-    if (!e.mesh.visible) return;
-    if (this.sinking > 0) {
-      this.sinking += dt;
-      e.mesh.position.y -= dt * 2.2;
-      e.mesh.rotation.z = Math.min(0.35, this.sinking * 0.05);
-      e.mesh.rotation.x = Math.min(0.12, this.sinking * 0.02);
-      if (Math.random() < dt * 6 && this.sinking < 6) {
-        const at = toP.set((Math.random() - 0.5) * 20, 10 + Math.random() * 8, (Math.random() - 0.5) * 120);
-        at.applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.heading).add(e.mesh.position);
-        this.fx.explode(at, launch.set(0, 6, 0));
-      }
-      if (Math.random() < dt * 14) this.fx.trail(toP.copy(e.mesh.position).setY(e.mesh.position.y + 22), true);
-      if (this.sinking > 12) e.mesh.visible = false;
-      return;
-    }
-
-    // Come about before running aground.
-    this.turnCool -= dt;
-    if (this.turnCool <= 0 && ground(e.pos.x + e.dir.x * 160, e.pos.z + e.dir.z * 160) > -6) {
-      this.turnCool = 20;
-      this.heading += Math.PI;
-      e.dir.negate();
-      e.mesh.rotation.y = this.heading;
-    }
-    e.pos.addScaledVector(e.dir, e.speed * dt);
-    e.mesh.position.set(e.pos.x, 0, e.pos.z);
-
-    // Burning once badly hurt.
-    if (e.hp < this.maxHp * 0.5) {
-      this.smokeT += dt * (e.hp < this.maxHp * 0.25 ? 16 : 7);
-      while (this.smokeT >= 1) {
-        this.smokeT -= 1;
-        this.fx.trail(toP.copy(e.pos).setY(20 + Math.random() * 6).addScaledVector(e.dir, (Math.random() - 0.5) * 40), true);
-      }
-    }
-
-    const mat = e.mesh.material as THREE.MeshStandardMaterial;
-    if (e.flash > 0) {
-      e.flash -= dt;
-      mat.emissive.setRGB(1, 0.55, 0.2);
-      mat.emissiveIntensity = Math.max(0, e.flash * 4);
-    } else if (mat.emissiveIntensity !== 0) mat.emissiveIntensity = 0;
-
-    // Surface-to-air missiles once you're in range.
-    this.fireCooldown -= dt;
-    const dist = toP.subVectors(player.pos, e.pos).length();
-    if (this.fireCooldown <= 0 && dist < 4200 && dist > 500) {
-      launch.copy(toP).divideScalar(dist);
-      launch.y = Math.max(launch.y, 0.5);
-      launch.normalize();
-      this.fireCooldown = tryFire(e, launch) ? 4.5 + Math.random() * 2.5 : 1;
-    }
-  }
+/** The command jet: a huge dark flying wing, nose along -Z, about 100 m across. */
+export function makeCommandJetGeometry() {
+  const parts: [THREE.BufferGeometry, THREE.ColorRepresentation][] = [
+    [wings(50, -30, 16, 14, 22, 0, 3), '#343a43'],
+    [wings(32, -20, 12, 8, 14, 2.5, 2.5), '#414954'],
+    [tube(5, 6.5, 52, 0, 2, -4, 10), '#4a535f'],
+    [tube(6.5, 1.2, 14, 0, 2, -37, 10), '#3b424c'],
+    [box(7, 2, 6, 0, 8, -26), '#8fd0ff'],
+    [drum(1.6, 2.2, 8, 0, 7, 6, 8), '#2b3037'],
+    [drum(13, 13, 2.4, 0, 15, 6, 16), '#5a6470'],
+    [box(26, 0.4, 2, 0, 17.5, 6), '#c24b36'],
+    [box(1, 13, 11, -30, 7, 16), '#b3403a'],
+    [box(1, 13, 11, 30, 7, 16), '#b3403a'],
+  ];
+  for (const x of [-22, -14, 14, 22]) parts.push([tube(2.4, 3, 16, x, -2.5, 8, 8), '#22262b']);
+  return build(parts);
 }

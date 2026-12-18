@@ -22,6 +22,7 @@ export class Sound {
   private windGain!: GainNode;
   private windFilter!: BiquadFilterNode;
   private flowGain!: GainNode;
+  private rainGain!: GainNode;
   private musicGain!: GainNode;
   private music: Music | null = null;
   private track: TrackName | null = 'title';
@@ -111,6 +112,7 @@ export class Sound {
     };
     [this.windFilter, this.windGain] = loop('bandpass', 1600);
     this.flowGain = loop('bandpass', 700)[1];
+    this.rainGain = loop('highpass', 2600)[1];
 
     this.music = new Music(ctx, this.musicGain, this.noise);
     this.music.play(this.track);
@@ -250,6 +252,16 @@ export class Sound {
     const t = this.ctx.currentTime;
     this.windGain.gain.setTargetAtTime(on ? 0.02 + 0.00012 * speed + strain * 0.1 : 0, t, 0.15);
     this.windFilter.frequency.setTargetAtTime(900 + speed * 2.5 + strain * 900, t, 0.2);
+  }
+
+  /** near 0..1: a distant rumble or a crack overhead. */
+  thunder(near: number) {
+    this.burst(2.8, 110 + near * 120, 'lowpass', 0.5 + near * 0.5);
+    if (near > 0.5) this.burst(0.5, 900, 'bandpass', near * 0.3);
+  }
+
+  rain(on: boolean) {
+    if (this.ctx) this.rainGain.gain.setTargetAtTime(on ? 0.06 : 0, this.ctx.currentTime, 0.4);
   }
 
   fuelFlow(on: boolean) {

@@ -28,12 +28,23 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 1. **Pick your missiles:** NEEDLE (24, short range, quick lock), LANCE (16, all-rounder) or LONGBOW (10, long range, hits the boss hardest).
 2. **Clear the waves.** Watch the FUEL bar: boost burns it twice as fast, and running dry costs a jet.
 3. **Meet the tanker:** steer the orange basket into the ring and hold it there until the tanks are full. Boost closes the gap faster.
-4. **Clear the second leg, then sink the destroyer.** It fires missiles back; its health bar is top-right.
+4. **Clear the second leg, then destroy the mission's big target.** It fires missiles back; its health bar is top-right.
 5. **Land on the carrier:** keep the GLIDE ball on its line and the LINE-UP marker centred, and touch down near the wires. Graded A–D; landing short, off the deck or too hard is a crash.
+
+## The campaign
+
+| | Mission | Setting | New bandit | Target |
+|---|---|---|---|---|
+| 1 | Open Water | Islands at noon | Fighters | Destroyer |
+| 2 | Red Coast | Desert sunset | **Darts:** fast but fragile | Coastal battery |
+| 3 | Cold Moon | Ice by moonlight | **Heavies:** take two missiles, shoot from far out | Airbase that launches jets |
+| 4 | Storm Front | Rain and lightning | **Aces:** flares beat your first missile | Flying command jet |
+
+Finishing a mission unlocks the next; pick any unlocked one on the loadout screen (or with the left/right arrows).
 
 ## Status
 
-Mission 1 plays end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a destroyer boss, carrier landing and a results screen with a saved best score. It has a full synthesized soundtrack and sound effects, and lowers its own picture quality on slow devices. Coming next: missions 2–4. See [PLAN.md](PLAN.md).
+All four missions play end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a boss target, carrier landing and a results screen with a saved best score. It has a full synthesized soundtrack and sound effects, and lowers its own picture quality on slow devices. Coming next: settings and a final polish pass. See [PLAN.md](PLAN.md).
 
 ## Develop
 

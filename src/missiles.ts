@@ -49,6 +49,7 @@ export interface Missile {
 }
 
 const NEG_Z = new THREE.Vector3(0, 0, -1);
+const DECOY_RANGE = 420; // metres: an ace drops flares when a missile gets this close
 const TRAIL_STEP = 9; // metres between smoke puffs
 const OVERSHOOT_RANGE = 260;
 const BREAK_FAR = 650; // metres: the BREAK window opens
@@ -72,6 +73,8 @@ export interface MissileEvents {
   hitEnemy(e: Enemy, by: Missile): void;
   hitPlayer(m: Missile): void;
   burst(at: THREE.Vector3): void;
+  /** A bandit's flares pulled one of the player's missiles away. */
+  decoyed(e: Enemy): void;
 }
 
 export class Missiles {
@@ -182,6 +185,17 @@ export class Missiles {
     }
   }
 
+  /** An ace's decoy: one flare dropped behind and below, for show. */
+  flaresFrom(e: Enemy) {
+    const f = this.flares.find((x) => x.life <= 0);
+    if (!f) return;
+    f.pos.copy(e.pos).addScaledVector(e.dir, -8);
+    f.vel.copy(e.dir).multiplyScalar(e.speed * 0.5);
+    f.vel.y -= 30;
+    f.life = 2.4;
+    f.sprite.visible = true;
+  }
+
   /** Enemy missiles currently homing on the player. */
   threats() {
     return this.list.filter((m) => m.active && m.owner === 'enemy' && m.chasing === 'player');
@@ -225,7 +239,14 @@ export class Missiles {
       let goalVel: THREE.Vector3 | null = null;
       let goalSpeed = 0;
       if (m.owner === 'player') {
-        if (m.target && m.target.alive) {
+        const t = m.target;
+        if (t?.alive && t.flares > 0 && m.pos.distanceToSquared(t.pos) < DECOY_RANGE * DECOY_RANGE) {
+          t.flares--;
+          m.dir.y -= 0.4; // dives away after the flares
+          m.dir.normalize();
+          m.target = null;
+          ev.decoyed(t);
+        } else if (m.target && m.target.alive) {
           goal = m.target.pos;
           goalVel = m.target.dir;
           goalSpeed = m.target.speed;

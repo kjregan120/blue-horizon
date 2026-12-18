@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
-export const SUN_DIR = new THREE.Vector3(-0.45, 0.42, -0.78).normalize();
-const FOG_COLOR = new THREE.Color('#b9d2e8');
-const ZENITH = new THREE.Color('#2a64a8');
-const DEEP = new THREE.Color('#0c3557');
+import { MOODS, type Mood, type MoodName } from './moods';
+import { Storm } from './weather';
+
+const tinted = ([c, k]: [string, number]) => new THREE.Color(c).multiplyScalar(k);
 
 /** Sky dome, endless ocean and a wrapping cloud field, all following the camera. */
 export class World {
@@ -12,25 +12,33 @@ export class World {
   private clouds: THREE.InstancedMesh;
   private oceanMat: THREE.ShaderMaterial;
   private cloudMat: THREE.ShaderMaterial;
+  private skyMat: THREE.ShaderMaterial;
+  private hemi = new THREE.HemisphereLight();
+  private sun = new THREE.DirectionalLight();
+  private fog = new THREE.Fog('#b9d2e8', 900, 7000);
+  private viewLimit = Infinity;
+  readonly storm: Storm;
+  mood: Mood = MOODS.noon;
 
   constructor(scene: THREE.Scene) {
-    scene.background = FOG_COLOR.clone();
-    scene.fog = new THREE.Fog(FOG_COLOR.clone(), 900, 7000);
-
-    const hemi = new THREE.HemisphereLight('#cfe6ff', '#3a5f85', 1.6);
-    const sun = new THREE.DirectionalLight('#fff2dc', 2.2);
-    sun.position.copy(SUN_DIR);
-    scene.add(hemi, sun);
+    scene.fog = this.fog;
+    scene.add(this.hemi, this.sun);
+    this.storm = new Storm(scene);
 
     // ---- sky ----
-    const skyMat = new THREE.ShaderMaterial({
+    this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
       uniforms: {
-        uHorizon: { value: FOG_COLOR },
-        uZenith: { value: ZENITH },
-        uSun: { value: SUN_DIR },
+        uHorizon: { value: new THREE.Color() },
+        uZenith: { value: new THREE.Color() },
+        uSun: { value: new THREE.Vector3() },
+        uGlow: { value: new THREE.Color() },
+        uDisc: { value: new THREE.Color() },
+        uDiscEdge: { value: 0.9993 },
+        uStars: { value: 0 },
+        uFlash: { value: 0 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -40,20 +48,30 @@ export class World {
           gl_Position = p.xyww;
         }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uSun;
+        uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uSun; uniform vec3 uGlow; uniform vec3 uDisc;
+        uniform float uDiscEdge; uniform float uStars; uniform float uFlash;
         varying vec3 vDir;
+        float stars(vec3 d) {
+          vec3 p = d * 90.0;
+          vec3 c = floor(p);
+          float r = fract(sin(dot(c, vec3(12.99, 78.23, 37.72))) * 43758.5);
+          float spot = 1.0 - smoothstep(0.06, 0.22, length(p - c - 0.5));
+          return spot * smoothstep(0.972, 1.0, r);
+        }
         void main() {
           vec3 d = normalize(vDir);
           float h = clamp(d.y, 0.0, 1.0);
           vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
           float s = max(dot(d, uSun), 0.0);
-          col += vec3(1.0, 0.85, 0.6) * pow(s, 12.0) * 0.35;
-          col += vec3(1.0, 0.95, 0.85) * smoothstep(0.9993, 0.9997, s) * 2.0;
+          col += uGlow * pow(s, 12.0);
+          if (uStars > 0.0) col += vec3(0.85, 0.92, 1.0) * stars(d) * uStars * smoothstep(0.04, 0.35, h);
+          col += uDisc * smoothstep(uDiscEdge, uDiscEdge + 0.0004, s);
+          col += vec3(0.55, 0.62, 0.75) * uFlash;
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
     });
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(10000, 32, 16), skyMat);
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(10000, 32, 16), this.skyMat);
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
     scene.add(this.sky);
@@ -66,9 +84,10 @@ export class World {
         {
           uTime: { value: 0 },
           uCam: { value: new THREE.Vector3() },
-          uSun: { value: SUN_DIR },
-          uDeep: { value: DEEP },
-          uSky: { value: FOG_COLOR },
+          uSun: { value: new THREE.Vector3() },
+          uGlitter: { value: new THREE.Color() },
+          uDeep: { value: new THREE.Color() },
+          uSky: { value: new THREE.Color() },
         },
       ]),
       vertexShader: /* glsl */ `
@@ -83,7 +102,7 @@ export class World {
         }`,
       fragmentShader: /* glsl */ `
         #include <fog_pars_fragment>
-        uniform float uTime; uniform vec3 uCam; uniform vec3 uSun; uniform vec3 uDeep; uniform vec3 uSky;
+        uniform float uTime; uniform vec3 uCam; uniform vec3 uSun; uniform vec3 uDeep; uniform vec3 uSky; uniform vec3 uGlitter;
         varying vec3 vWorld;
         vec2 wave(vec2 p, vec2 d, float f, float s, float a) {
           return d * cos(dot(p, d) * f + uTime * s) * a * f;
@@ -105,7 +124,7 @@ export class World {
           vec3 col = mix(uDeep, uSky, 0.08 + 0.85 * fres);
           vec3 r = reflect(-v, n);
           float spec = pow(max(dot(r, uSun), 0.0), 220.0);
-          col += vec3(1.0, 0.93, 0.78) * spec * 2.0;
+          col += uGlitter * spec;
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
           #include <fog_fragment>
@@ -126,7 +145,7 @@ export class World {
       depthWrite: false,
       uniforms: THREE.UniformsUtils.merge([
         THREE.UniformsLib.fog,
-        { uCam: { value: new THREE.Vector3() }, uBox: { value: BOX }, uRoll: { value: 0 } },
+        { uCam: { value: new THREE.Vector3() }, uBox: { value: BOX }, uRoll: { value: 0 }, uLit: { value: new THREE.Color() }, uShade: { value: new THREE.Color() } },
       ]),
       vertexShader: /* glsl */ `
         #include <fog_pars_vertex>
@@ -150,6 +169,7 @@ export class World {
         }`,
       fragmentShader: /* glsl */ `
         #include <fog_pars_fragment>
+        uniform vec3 uLit; uniform vec3 uShade;
         varying vec2 vUv; varying float vAlpha; varying float vSeed;
         void main() {
           vec2 p = vUv - 0.5;
@@ -161,7 +181,7 @@ export class World {
             a = max(a, 1.0 - smoothstep(0.08, 0.28 + 0.04 * fi, length(p - c)));
           }
           a *= 1.0 - smoothstep(0.25, 0.5, length(p));
-          vec3 col = mix(vec3(0.72, 0.78, 0.86), vec3(1.0), smoothstep(0.2, 0.75, vUv.y));
+          vec3 col = mix(uShade, uLit, smoothstep(0.2, 0.75, vUv.y));
           gl_FragColor = vec4(col, a * vAlpha * 0.9);
           if (gl_FragColor.a < 0.01) discard;
           #include <colorspace_fragment>
@@ -179,9 +199,49 @@ export class World {
     this.clouds.frustumCulled = false;
     this.clouds.renderOrder = 5;
     scene.add(this.clouds);
+    this.setMood('noon');
   }
 
-  update(time: number, camera: THREE.PerspectiveCamera, roll: number) {
+  setMood(name: MoodName) {
+    const m = (this.mood = MOODS[name]);
+    const sunDir = new THREE.Vector3(...m.sunDir).normalize();
+    const horizon = new THREE.Color(m.horizon);
+    this.hemi.color.set(m.skyLight);
+    this.hemi.groundColor.set(m.groundLight);
+    this.sun.color.set(m.sun);
+    this.sun.intensity = m.sunPower;
+    this.sun.position.copy(sunDir);
+    this.fog.color.copy(horizon);
+    const s = this.skyMat.uniforms;
+    s.uHorizon.value.copy(horizon);
+    s.uZenith.value.set(m.zenith);
+    s.uSun.value.copy(sunDir);
+    s.uGlow.value.copy(tinted(m.glow));
+    s.uDisc.value.copy(tinted(m.disc));
+    s.uDiscEdge.value = m.discEdge;
+    s.uStars.value = m.stars;
+    const o = this.oceanMat.uniforms;
+    o.uSun.value.copy(sunDir);
+    o.uDeep.value.set(m.deep);
+    o.uSky.value.copy(horizon);
+    o.uGlitter.value.copy(tinted(m.glitter));
+    this.cloudMat.uniforms.uLit.value.set(m.cloudLit);
+    this.cloudMat.uniforms.uShade.value.set(m.cloudShade);
+    this.storm.set(m.storm);
+    this.limitView(this.viewLimit);
+  }
+
+  /** Slow devices draw less terrain: bring the haze in to match. */
+  limitView(far: number) {
+    this.viewLimit = far;
+    this.fog.far = Math.min(far, this.mood.fogFar);
+    this.fog.near = this.mood.fogNear;
+  }
+
+  update(time: number, camera: THREE.PerspectiveCamera, roll: number, dt: number, vel: THREE.Vector3) {
+    this.storm.update(dt, camera, vel);
+    this.skyMat.uniforms.uFlash.value = this.storm.flash * 0.5;
+    this.hemi.intensity = this.mood.fill * (1 + this.storm.flash * 1.2);
     this.sky.position.copy(camera.position);
     this.ocean.position.set(Math.round(camera.position.x / 100) * 100, 0, Math.round(camera.position.z / 100) * 100);
     this.oceanMat.uniforms.uTime.value = time;

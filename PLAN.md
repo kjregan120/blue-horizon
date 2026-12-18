@@ -94,5 +94,5 @@ Each milestone ends in something playable and gets tested **on a real phone** be
 - [x] M5 Mission 1 end-to-end: loadout (Needle 24 / Lance 16 / Longbow 10), fuel (0.45%/s, x2 boosting, flameout costs a jet), tanker formation mini-game, destroyer boss (100 HP, SAMs, 3 escorts), carrier approach (3.5° glide, graded A–D), results + local best score
 - [x] Terrain (added 2026-12-18, before M6): generated islands/coast/mountains in low-poly chunks with 3 LODs and skirts (src/terrain.ts); open-water clearings for mission start, destroyer and carrier; look-ahead PULL UP + pull-up assist; scraping costs 30 armor; enemies and the tanker clear ridges
 - [x] M6 Audio + juice: original step-sequenced score (src/music.ts: title, combat, boss, calm), full effects set, 3-way sound setting; contrails, wreckage, muzzle flash, score popups, boost rush, haptics; outside-view title screen; pause button for phones; automatic quality step-down for slow devices
-- [ ] M7 Missions 2–4
+- [x] M7 Missions 2–4: day/sunset/night/storm moods (src/moods.ts, src/weather.ts), terrain regions and palettes, dart/heavy/ace bandits, battery/airbase/command-jet bosses (src/boss.ts), mission select with unlocks; whole campaign flown by an autopilot
 - [ ] M8 Polish + ship

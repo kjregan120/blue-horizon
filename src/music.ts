@@ -3,7 +3,7 @@
  * Sixteen steps per bar; each pattern string is one bar ("x" = hit, "." = rest).
  */
 
-export type TrackName = 'title' | 'combat' | 'boss' | 'calm';
+export type TrackName = 'title' | 'combat' | 'raid' | 'boss' | 'calm';
 
 interface Track {
   bpm: number;
@@ -55,6 +55,25 @@ const TRACKS: Record<TrackName, Track> = {
       [0, 0, 71, 3], [0, 4, 67, 3], [0, 8, 69, 6], [1, 0, 64, 10],
       [2, 0, 74, 3], [2, 4, 71, 3], [2, 8, 67, 6], [3, 0, 69, 6], [3, 8, 72, 6],
       [6, 0, 72, 6], [6, 8, 76, 6], [7, 0, 75, 10],
+    ],
+  },
+  // Tense and syncopated: the later missions.
+  raid: {
+    bpm: 126,
+    chords: [
+      [38, 57, 62, 65, 69], [38, 57, 62, 65, 69], [34, 58, 62, 65, 70], [36, 60, 64, 67, 70],
+      [38, 57, 62, 65, 69], [41, 57, 60, 65, 69], [31, 58, 62, 67, 70], [33, 57, 61, 64, 69],
+    ],
+    bass: 'x..x..x.x..x..xx',
+    kick: 'x.....x.x...x...',
+    snare: '....x.......x...',
+    hat: 'x.xxx.xxx.xxx.xx',
+    arp: '4..3..2.4..3..1.',
+    arpVol: 0.045,
+    padVol: 0.03,
+    lead: [
+      [0, 0, 69, 8], [0, 10, 65, 4], [1, 0, 62, 12], [2, 0, 70, 8], [2, 10, 65, 4], [3, 0, 67, 12],
+      [4, 0, 74, 6], [4, 8, 69, 6], [5, 0, 72, 12], [6, 0, 70, 6], [6, 8, 67, 6], [7, 0, 73, 12],
     ],
   },
   // Lower, faster and more dissonant: the destroyer.

@@ -1,0 +1,53 @@
+/** Time of day and weather: every colour and light the world needs for one look. */
+export interface Mood {
+  horizon: string; // also the fog, so distance melts into the sky
+  zenith: string;
+  sunDir: [number, number, number];
+  sun: string;
+  sunPower: number;
+  skyLight: string;
+  groundLight: string;
+  fill: number;
+  deep: string;
+  /** Haze around the sun, the disc itself, and its glitter on the sea: colour and strength. */
+  glow: [string, number];
+  disc: [string, number];
+  glitter: [string, number];
+  /** Cosine of the disc's edge: lower is bigger. */
+  discEdge: number;
+  stars: number;
+  cloudLit: string;
+  cloudShade: string;
+  fogNear: number;
+  fogFar: number;
+  storm: boolean;
+}
+
+export type MoodName = 'noon' | 'sunset' | 'night' | 'storm';
+
+export const MOODS: Record<MoodName, Mood> = {
+  noon: {
+    horizon: '#b9d2e8', zenith: '#2a64a8', sunDir: [-0.45, 0.42, -0.78],
+    sun: '#fff2dc', sunPower: 2.2, skyLight: '#cfe6ff', groundLight: '#3a5f85', fill: 1.6,
+    deep: '#0c3557', glow: ['#ffeecb', 0.35], disc: ['#fffaf0', 2], glitter: ['#fff7e4', 2], discEdge: 0.9993,
+    stars: 0, cloudLit: '#ffffff', cloudShade: '#dbe4ee', fogNear: 900, fogFar: 7000, storm: false,
+  },
+  sunset: {
+    horizon: '#eea877', zenith: '#3d548c', sunDir: [-0.42, 0.13, -0.9],
+    sun: '#ffa560', sunPower: 2.7, skyLight: '#f3cfc4', groundLight: '#5b4a58', fill: 1.25,
+    deep: '#1a2c4a', glow: ['#ff8a3c', 0.75], disc: ['#ffe3b0', 2], glitter: ['#ffb36b', 2.2], discEdge: 0.9988,
+    stars: 0, cloudLit: '#ffd3ae', cloudShade: '#b07d92', fogNear: 900, fogFar: 7000, storm: false,
+  },
+  night: {
+    horizon: '#24385c', zenith: '#050a1a', sunDir: [0.38, 0.4, -0.83],
+    sun: '#c2d4ff', sunPower: 1.7, skyLight: '#7d9ad6', groundLight: '#1c2840', fill: 1.25,
+    deep: '#06101f', glow: ['#6f90d8', 0.3], disc: ['#eef3ff', 1.4], glitter: ['#b9ceff', 1.1], discEdge: 0.9991,
+    stars: 1, cloudLit: '#55698f', cloudShade: '#283753', fogNear: 900, fogFar: 7000, storm: false,
+  },
+  storm: {
+    horizon: '#66737f', zenith: '#2b3540', sunDir: [-0.3, 0.7, -0.64],
+    sun: '#cfdae4', sunPower: 0.8, skyLight: '#b4c2ce', groundLight: '#3c4852', fill: 1.5,
+    deep: '#182a35', glow: ['#000000', 0], disc: ['#000000', 0], glitter: ['#9fb2c0', 0.15], discEdge: 0.9993,
+    stars: 0, cloudLit: '#8c98a4', cloudShade: '#48545f', fogNear: 350, fogFar: 4800, storm: true,
+  },
+};

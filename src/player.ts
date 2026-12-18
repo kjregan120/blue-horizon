@@ -112,13 +112,13 @@ export class Player {
 }
 
 /** Low-poly jet, nose along -Z, about 15 m long. Built in code: no model files. */
-export function makeJetGeometry(finColor = '#b3403a'): THREE.BufferGeometry {
+export function makeJetGeometry(finColor = '#b3403a', bodyColor = '#8f9aa6', wingColor = '#a3adb8'): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const add = (g: THREE.BufferGeometry, color: THREE.ColorRepresentation) => parts.push(colorize(g, color));
 
   const body = new THREE.CylinderGeometry(0.9, 1.1, 11, 8);
   body.rotateX(Math.PI / 2);
-  add(body, '#8f9aa6');
+  add(body, bodyColor);
 
   const nose = new THREE.ConeGeometry(0.9, 4, 8);
   nose.rotateX(-Math.PI / 2);
@@ -141,8 +141,8 @@ export function makeJetGeometry(finColor = '#b3403a'): THREE.BufferGeometry {
   wingL.scale(-1, 1, 1);
   wing.translate(0.6, 0, 0);
   wingL.translate(-0.6, 0, 0);
-  add(wing, '#a3adb8');
-  add(wingL, '#a3adb8');
+  add(wing, wingColor);
+  add(wingL, wingColor);
 
   const tailShape = new THREE.Shape();
   tailShape.moveTo(0, 0);
@@ -155,8 +155,8 @@ export function makeJetGeometry(finColor = '#b3403a'): THREE.BufferGeometry {
   tailL.scale(-1, 1, 1);
   tail.translate(0.5, 0, 3.0);
   tailL.translate(-0.5, 0, 3.0);
-  add(tail, '#a3adb8');
-  add(tailL, '#a3adb8');
+  add(tail, wingColor);
+  add(tailL, wingColor);
 
   const finShape = new THREE.Shape();
   finShape.moveTo(0, 0);

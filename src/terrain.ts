@@ -99,6 +99,8 @@ interface Clearing {
   x: number;
   z: number;
   r: number;
+  /** Flatten to this height instead of clearing to open water. */
+  level?: number;
 }
 
 /**
@@ -109,6 +111,9 @@ interface Clearing {
  */
 export class HeightField {
   clearings: Clearing[] = [];
+  /** Which part of the endless map this mission uses. */
+  ox = 0;
+  oz = 0;
 
   /** Raw height before clearings. */
   private raw(x: number, z: number) {
@@ -123,10 +128,10 @@ export class HeightField {
   }
 
   height(x: number, z: number) {
-    let h = this.raw(x, z);
+    let h = this.raw(x + this.ox, z + this.oz);
     for (const c of this.clearings) {
       const d = Math.hypot(x - c.x, z - c.z);
-      if (d < c.r) h = h + (Math.min(h, -25) - h) * (1 - smooth(c.r * 0.55, c.r, d));
+      if (d < c.r) h = h + ((c.level ?? Math.min(h, -25)) - h) * (1 - smooth(c.r * 0.55, c.r, d));
     }
     return h;
   }
@@ -159,12 +164,16 @@ const LODS = [
 ];
 const SKIRT = 60;
 
-const SAND = new THREE.Color('#d9c896');
-const GRASS = new THREE.Color('#5f8f45');
-const FOREST = new THREE.Color('#3d6a36');
-const ROCK = new THREE.Color('#7f776a');
-const DARK_ROCK = new THREE.Color('#5d574f');
-const SNOW = new THREE.Color('#eef3f6');
+const palette = (shore: string, low: string, high: string, rock: string, cliff: string, cap: string, capLine: number) => ({
+  shore: new THREE.Color(shore), low: new THREE.Color(low), high: new THREE.Color(high),
+  rock: new THREE.Color(rock), cliff: new THREE.Color(cliff), cap: new THREE.Color(cap), capLine,
+});
+const PALETTES = {
+  green: palette('#d9c896', '#5f8f45', '#3d6a36', '#7f776a', '#5d574f', '#eef3f6', 760),
+  desert: palette('#e6cf9c', '#c99f63', '#a9783f', '#a5663f', '#74432f', '#d9a873', 900),
+  ice: palette('#93a1ab', '#e3ecf2', '#c3d3de', '#6c7883', '#48525d', '#f7fbff', 240),
+};
+export type PaletteName = keyof typeof PALETTES;
 const tmpC = new THREE.Color();
 
 interface Chunk {
@@ -178,6 +187,7 @@ export class Terrain {
   readonly field = new HeightField();
   /** How far out to draw; lowered on slow devices. */
   radius = RADIUS;
+  private colors = PALETTES.green;
   private chunks = new Map<string, Chunk>();
   private mat: THREE.MeshStandardMaterial;
   private group = new THREE.Group();
@@ -192,6 +202,22 @@ export class Terrain {
   }
   ground(x: number, z: number) {
     return this.field.ground(x, z);
+  }
+
+  /** Move to another part of the map with its own colours. Rebuild with `update`. */
+  setRegion(ox: number, oz: number, name: PaletteName) {
+    if (this.field.ox === ox && this.field.oz === oz && this.colors === PALETTES[name]) return;
+    this.field.ox = ox;
+    this.field.oz = oz;
+    this.colors = PALETTES[name];
+    for (const c of this.chunks.values()) this.drop(c);
+    this.chunks.clear();
+  }
+
+  /** Level the ground around a point, for a base to stand on. */
+  addPad(x: number, z: number, r: number, level: number) {
+    this.field.clearings.push({ x, z, r, level });
+    this.invalidate(x, z, r);
   }
 
   /** Force open water in a circle; rebuilds any chunk it touches. */
@@ -356,12 +382,12 @@ export class Terrain {
 
   private paint(h: number, slope: number, x: number, z: number, out: THREE.Color) {
     const jitter = noiseA(x / 180, z / 180) * 0.5 + 0.5;
-    if (h < 7) return out.copy(SAND);
-    const snowLine = 760 + jitter * 160;
-    if (h > snowLine && slope < 1.1) return out.copy(SNOW);
-    if (slope > 0.85 || h > 560 + jitter * 120) return out.copy(slope > 1.3 ? DARK_ROCK : ROCK).multiplyScalar(0.92 + jitter * 0.16);
-    out.copy(GRASS).lerp(FOREST, smooth(0.25, 0.75, jitter) * smooth(15, 120, h));
-    if (h < 14) out.lerp(SAND, 1 - smooth(7, 14, h));
+    const c = this.colors;
+    if (h < 7) return out.copy(c.shore);
+    if (h > c.capLine + jitter * 160 && slope < 1.1) return out.copy(c.cap);
+    if (slope > 0.85 || h > 560 + jitter * 120) return out.copy(slope > 1.3 ? c.cliff : c.rock).multiplyScalar(0.92 + jitter * 0.16);
+    out.copy(c.low).lerp(c.high, smooth(0.25, 0.75, jitter) * smooth(15, 120, h));
+    if (h < 14) out.lerp(c.shore, 1 - smooth(7, 14, h));
     return out;
   }
 }

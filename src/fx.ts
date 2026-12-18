@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Enemy } from './enemies';
+import { TYPES, type Enemy } from './enemies';
 
 interface Chunk {
   pos: THREE.Vector3;
@@ -120,9 +120,9 @@ export class Effects {
       if (!e.alive || e.boss) continue;
       if (e.pos.distanceToSquared(viewer) > VAPOR_RANGE * VAPOR_RANGE) continue;
       const turning = Math.abs(e.bank) > 0.3;
-      const hurt = e.hp <= 2;
+      const hurt = e.hp <= e.maxHp * 0.4;
       if (!turning && !hurt) continue;
-      if (turning) this.wingtips(e.pos, side.set(1, 0, 0).applyQuaternion(e.mesh.quaternion), e.dir, e.speed * dt);
+      if (turning) this.wingtips(e.pos, side.set(1, 0, 0).applyQuaternion(e.mesh.quaternion), e.dir, e.speed * dt, VAPOR_STEP, Math.max(2.2, TYPES[e.kind].span * 0.16), TYPES[e.kind].span);
       e.trailDist += e.speed * dt;
       if (!hurt || e.trailDist < 6) continue;
       e.trailDist %= 6;
@@ -131,11 +131,11 @@ export class Effects {
   }
 
   /** Fill in the stretch flown this frame, so the trail reads as a ribbon, not dots. */
-  wingtips(pos: THREE.Vector3, right: THREE.Vector3, fwd: THREE.Vector3, moved: number, step = VAPOR_STEP, size = 2.2) {
+  wingtips(pos: THREE.Vector3, right: THREE.Vector3, fwd: THREE.Vector3, moved: number, step = VAPOR_STEP, size = 2.2, span = 7.2) {
     const n = Math.max(1, Math.round(moved / step));
     for (let i = 0; i < n; i++) {
       const back = -4 - (moved * i) / n;
-      for (const s of [7.2, -7.2]) {
+      for (const s of [span, -span]) {
         this.trails.emit(tmp.copy(pos).addScaledVector(right, s).addScaledVector(fwd, back), 1.1, size, size * 1.8);
       }
     }

@@ -56,6 +56,9 @@ export class Refuel {
     return Math.hypot(this.ox, this.oy);
   }
 
+  /** Multiplies the gusts: rough weather makes it harder to hold. */
+  wind = 1;
+
   begin(player: Player, minAlt = 700) {
     this.heading = player.heading;
     frame(this.heading);
@@ -87,8 +90,8 @@ export class Refuel {
     const k = Math.min(1, dt * 2.5);
     this.vx += (input.x * 10 - this.vx) * k;
     this.vy += (input.y * 7 - this.vy) * k;
-    this.ox = THREE.MathUtils.clamp(this.ox + (this.vx + gust(this.t, 1) * 1.1) * dt, -60, 60);
-    this.oy = THREE.MathUtils.clamp(this.oy + (this.vy + gust(this.t, 4) * 0.8) * dt, -60, 40);
+    this.ox = THREE.MathUtils.clamp(this.ox + (this.vx + gust(this.t, 1) * 1.1 * this.wind) * dt, -60, 60);
+    this.oy = THREE.MathUtils.clamp(this.oy + (this.vy + gust(this.t, 4) * 0.8 * this.wind) * dt, -60, 40);
     this.roll += (-input.x * 0.25 - this.roll) * Math.min(1, dt * 4);
 
     let fuel = 0;
@@ -165,6 +168,9 @@ export class Approach {
     return Math.max(0, d) * GLIDE;
   }
 
+  /** Multiplies the gusts. */
+  wind = 1;
+
   begin(player: Player) {
     this.heading = player.heading;
     frame(this.heading);
@@ -196,8 +202,8 @@ export class Approach {
       const k = Math.min(1, dt * 1.5);
       this.vLat += (input.x * 16 - this.vLat) * k;
       this.vH += (-this.speed * GLIDE + input.y * 8 - this.vH) * k;
-      this.lat += (this.vLat + gust(this.t, 2) * 1.4) * dt;
-      this.h += (this.vH + gust(this.t, 7) * 0.9) * dt;
+      this.lat += (this.vLat + gust(this.t, 2) * 1.4 * this.wind) * dt;
+      this.h += (this.vH + gust(this.t, 7) * 0.9 * this.wind) * dt;
       this.d -= this.speed * dt;
       this.roll += (-input.x * 0.5 - this.roll) * Math.min(1, dt * 4);
       this.judge();

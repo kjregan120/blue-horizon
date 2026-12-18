@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Player } from './player';
-import type { Enemy } from './enemies';
+import { ENEMY_RADIUS, TYPES, type Enemy } from './enemies';
 import type { Missile } from './missiles';
 import { Approach, Refuel } from './ops';
 
@@ -532,11 +532,11 @@ export class Hud {
       ctx.strokeStyle = col;
       ctx.fillStyle = col;
       if (inFront && x > 0 && x < w && y > 0 && y < h) {
-        const r = Math.max(9 * u, Math.min((e.boss ? 90 : 40) * u, ((e.boss ? e.radius : ENEMY_BOX) * f) / dist));
+        const r = Math.max(9 * u, Math.min((e.boss ? 90 : 40) * u, ((e.boss ? e.radius : (ENEMY_BOX * e.radius) / ENEMY_RADIUS) * f) / dist));
         ctx.strokeRect(x - r, y - r, r * 2, r * 2);
         ctx.font = `${Math.round(8 * u)}px ui-monospace, monospace`;
         ctx.textAlign = 'left';
-        ctx.fillText(`${e.boss ? 'TGT ' : ''}${(dist / 1000).toFixed(1)}`, x + r + 3 * u, y - r + 4 * u);
+        ctx.fillText(`${e.boss ? 'TGT ' : TYPES[e.kind].tag && `${TYPES[e.kind].tag} `}${(dist / 1000).toFixed(1)}`, x + r + 3 * u, y - r + 4 * u);
       } else {
         // Point from screen center toward the bandit.
         let dx = v.x;
