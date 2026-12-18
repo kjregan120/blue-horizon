@@ -19,6 +19,7 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 
 - **Lock on:** keep a bandit inside the dashed circle until the diamond closes and turns red (**LOCK**), then fire a missile. Unlocked missiles fly straight.
 - **Enemy missiles:** **MISSILE** means one is tracking you. When **◀ BREAK ▶** flashes, bank hard and pull: start the turn then, not before, and it flies past. Or drop flares, which fool most missiles.
+- **Terrain:** PULL UP flashes when the ground ahead is coming up, and the jet gently pulls clear on its own. Hitting a slope anyway costs armor (TERRAIN).
 - **Armor and lives:** the ARM bar at the bottom is your armor. Lose it and you lose a jet; you have three. Clearing a wave repairs some damage and adds a flare.
 
 ## The mission
@@ -31,7 +32,7 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 
 ## Status
 
-Mission 1 plays end to end: loadout, two legs of waves, mid-air refueling, a destroyer boss, carrier landing and a results screen with a saved best score. Coming next: audio and polish, then missions 2–4. See [PLAN.md](PLAN.md).
+Mission 1 plays end to end over generated islands, coastlines and snow-capped mountains: loadout, two legs of waves, mid-air refueling, a destroyer boss, carrier landing and a results screen with a saved best score. Coming next: audio and polish, then missions 2–4. See [PLAN.md](PLAN.md).
 
 ## Develop
 

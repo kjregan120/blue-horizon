@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Player } from './player';
 import type { Enemy } from './enemies';
 import { radialTexture, type Effects } from './fx';
+import { MAX_HEIGHT } from './terrain';
 
 type Owner = 'player' | 'enemy';
 
@@ -78,6 +79,8 @@ export class Missiles {
   flares: Flare[] = [];
   /** Missiles dodged by a break turn since the last read (for feedback). */
   shaken = 0;
+  /** Height of the ground under a point; set by the game. */
+  ground: (x: number, z: number) => number = () => 0;
   /** The loadout picked before the mission. */
   playerSpec: Spec = PLAYER_MSL;
 
@@ -316,7 +319,7 @@ export class Missiles {
         ev.burst(m.pos);
         boom = true;
       }
-      if (!boom && (m.age > s.life || m.pos.y < 2)) {
+      if (!boom && (m.age > s.life || m.pos.y < 2 || (m.pos.y < MAX_HEIGHT && m.pos.y < this.ground(m.pos.x, m.pos.z) + 2))) {
         ev.burst(m.pos);
         boom = true;
       }

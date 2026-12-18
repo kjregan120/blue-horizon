@@ -12,6 +12,7 @@ import { LockOn, Missiles, type Missile } from './missiles';
 import { Boss } from './props';
 import { Approach, Refuel } from './ops';
 import { LOADOUTS, MISSIONS, type Loadout, type Mission } from './missions';
+import { Terrain } from './terrain';
 
 type GameState = 'title' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
@@ -22,6 +23,7 @@ const START_FLARES = 8;
 const MAX_FLARES = 12;
 const MISSILE_DAMAGE = 40;
 const COLLISION_DAMAGE = 50;
+const TERRAIN_DAMAGE = 30;
 const RESPAWN_SHIELD = 3;
 const FUEL_BURN = 0.45; // % per second at cruise; boost burns double
 const BOSS_BONUS = 5000;
@@ -61,6 +63,13 @@ const sound = new Sound();
 const boss = new Boss(scene, fx);
 const refuel = new Refuel(scene);
 const approach = new Approach(scene);
+const terrain = new Terrain(scene);
+const groundAt = (x: number, z: number) => terrain.ground(x, z);
+player.ground = enemies.ground = missiles.ground = guns.ground = groundAt;
+/** Missions start out over open water, near the fleet. */
+const HOME_CLEARING = 2600;
+terrain.addClearing(0, 0, HOME_CLEARING);
+terrain.update(player.pos, Infinity);
 
 let state: GameState = 'title';
 let stateBeforePause: GameState = 'flight';
@@ -93,6 +102,7 @@ let damageFlash = 0;
 let downTimer = 0;
 let deathSpin = 0;
 let missileSide = 1;
+let scrapeCool = 0;
 
 // Mission tally for the results screen.
 let kills = 0;
@@ -191,6 +201,9 @@ function startMission(pick: Loadout) {
   boss.hide();
   approach.end();
   refuel.end();
+  terrain.clearClearings();
+  terrain.addClearing(0, 0, HOME_CLEARING);
+  terrain.update(player.pos, Infinity);
   targets = enemies.list;
   wave = 0;
   leg = 0;
@@ -245,7 +258,13 @@ function updateLeg(dt: number) {
 function startRefuel() {
   clearCombat();
   phase = 'tanker';
-  refuel.begin(player);
+  // The tanker holds an altitude that clears every ridge along its track.
+  let high = 0;
+  for (let d = 0; d < 10000; d += 300) {
+    high = Math.max(high, terrain.ground(player.pos.x - Math.sin(player.heading) * d, player.pos.z - Math.cos(player.heading) * d));
+  }
+  refuel.begin(player, high + 350);
+  terrain.update(player.pos, Infinity);
   flash('JOIN THE TANKER', 2.5);
 }
 
@@ -278,7 +297,24 @@ function endRefuel() {
 
 function startBoss() {
   phase = 'boss';
-  boss.spawn(player, mission.bossHp);
+  // Find open water ahead for the ship; carve a bay if there's none.
+  let spot: [number, number] | null = null;
+  search: for (const dist of [5200, 4400, 6000, 3600]) {
+    for (const off of [0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9]) {
+      const a = player.heading + off;
+      const x = player.pos.x - Math.sin(a) * dist;
+      const z = player.pos.z - Math.cos(a) * dist;
+      if (terrain.field.isOpenWater(x, z, 500)) {
+        spot = [x, z];
+        break search;
+      }
+    }
+  }
+  if (!spot) {
+    spot = [player.pos.x - Math.sin(player.heading) * 5200, player.pos.z - Math.cos(player.heading) * 5200];
+    terrain.addClearing(spot[0], spot[1], 1700);
+  }
+  boss.spawn(player, mission.bossHp, spot[0], spot[1]);
   targets = enemies.list.concat(boss.e);
   wave++;
   enemies.spawnWave(mission.escorts, player, wave);
@@ -307,6 +343,10 @@ function startApproach() {
   targets = enemies.list;
   phase = 'approach';
   approach.begin(player);
+  // Open sea around the carrier and the whole approach path.
+  const mid = approach.pathPoint(600, new THREE.Vector3());
+  terrain.addClearing(mid.x, mid.z, 1800);
+  terrain.update(player.pos, Infinity);
   flash('CARRIER IN SIGHT · CALL THE BALL', 3);
 }
 
@@ -409,7 +449,7 @@ function respawn() {
   fuel = Math.max(fuel, 50);
   flaresLeft = Math.max(flaresLeft, START_FLARES);
   shield = RESPAWN_SHIELD;
-  player.pos.y = Math.max(player.pos.y, 700);
+  player.pos.y = Math.max(player.pos.y, 700, terrain.ground(player.pos.x, player.pos.z) + 500);
   player.pitch = 0;
   player.roll = 0;
   // Give the pilot room: nobody parked right on their nose.
@@ -597,7 +637,7 @@ function frame(now: number) {
 
     if (combat) {
       enemies.update(dt, player, wave, enemyTryFire);
-      if (phase === 'boss') boss.update(dt, player, enemyTryFire);
+      if (phase === 'boss') boss.update(dt, player, enemyTryFire, (x, z) => terrain.height(x, z));
     }
 
     if (flying && combat) {
@@ -619,6 +659,15 @@ function frame(now: number) {
           flaresLeft--;
           sound.flare();
         } else flash('NO FLARES', 1.2);
+      }
+
+      // Clipping the ground costs armor; the jet bounces clear.
+      scrapeCool = Math.max(0, scrapeCool - dt);
+      if (player.scraped && scrapeCool <= 0) {
+        scrapeCool = 1.2;
+        fx.spark(player.pos);
+        flash('TERRAIN', 1.2);
+        damagePlayer(TERRAIN_DAMAGE);
       }
 
       // Mid-air collisions.
@@ -676,6 +725,7 @@ function frame(now: number) {
   missileBtn.classList.toggle('ready', combatHud && lock.locked);
   touchEl.classList.toggle('nav', state === 'flight' && !combatHud);
   fx.update(dt);
+  terrain.update(camera.position);
 
   // Camera = cockpit.
   camera.position.copy(player.pos);
@@ -731,7 +781,7 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    player, enemies, missiles, lock, fx, boss, refuel, approach, input,
+    player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain,
     get: () => ({ state, phase, score, wave, leg, legWave, armor, fuel, lives, missilesLeft, flaresLeft, shield, kills, refueled, bossSunk, fade }),
     setArmor: (a: number) => (armor = a),
     setFuel: (f: number) => (fuel = f),

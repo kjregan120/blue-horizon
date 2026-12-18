@@ -22,6 +22,10 @@ export class Player {
   lowAlt = false;
   pulling = false;
   breaking = false;
+  /** Set when the jet hit the ground this frame (it bounces off). */
+  scraped = false;
+  /** Height of the ground (land or sea) under a point; set by the game. */
+  ground: (x: number, z: number) => number = () => 0;
   quat = new THREE.Quaternion();
   fwd = new THREE.Vector3(0, 0, -1);
   right = new THREE.Vector3(1, 0, 0);
@@ -45,9 +49,17 @@ export class Player {
     else if (input.y < 0) this.pitch += input.y * 0.95 * dt;
     else this.pitch -= this.pitch * Math.min(1, dt * 0.5);
 
-    // Terrain and ceiling assists.
-    this.lowAlt = this.pos.y < MIN_ALT + 120 && this.pitch < 0;
-    if (this.pos.y < MIN_ALT + 40) this.pitch = Math.max(this.pitch, (MIN_ALT + 40 - this.pos.y) * 0.01);
+    // Terrain and ceiling assists: look ahead along the flight path so a
+    // ridge coming up is flagged (and gently pulled away from) in time.
+    const p = this.pos;
+    const fx = -Math.sin(this.heading) * this.speed;
+    const fz = -Math.cos(this.heading) * this.speed;
+    const gNow = this.ground(p.x, p.z);
+    const gNear = Math.max(gNow, this.ground(p.x + fx * 0.6, p.z + fz * 0.6), this.ground(p.x + fx * 1.2, p.z + fz * 1.2));
+    const gFar = Math.max(gNear, this.ground(p.x + fx * 2.5, p.z + fz * 2.5));
+    const clear = p.y - gNear;
+    this.lowAlt = (p.y - gFar < 140 && (this.pitch < 0 || gFar > gNow + 20)) || clear < MIN_ALT + 20;
+    if (clear < MIN_ALT + 40) this.pitch = Math.max(this.pitch, (MIN_ALT + 40 - clear) * 0.01);
     if (this.pos.y > CEILING) this.pitch = Math.min(this.pitch, -0.05);
     this.pitch = THREE.MathUtils.clamp(this.pitch, -MAX_PITCH, MAX_PITCH);
 
@@ -64,7 +76,14 @@ export class Player {
 
     this.updateBasis();
     this.pos.addScaledVector(this.fwd, this.speed * dt);
-    if (this.pos.y < MIN_ALT) this.pos.y = MIN_ALT;
+    // Over the sea the floor is soft; over land, hitting it scrapes the jet.
+    const g = this.ground(this.pos.x, this.pos.z);
+    this.scraped = false;
+    if (g + 12 > MIN_ALT && this.pos.y < g + 12) {
+      this.pos.y = g + 12;
+      this.pitch = Math.max(this.pitch, 0.35);
+      this.scraped = true;
+    } else if (this.pos.y < MIN_ALT) this.pos.y = MIN_ALT;
   }
 
   /** Scripted flight (refueling, carrier approach): place the jet directly. */

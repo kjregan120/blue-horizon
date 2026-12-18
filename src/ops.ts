@@ -56,7 +56,7 @@ export class Refuel {
     return Math.hypot(this.ox, this.oy);
   }
 
-  begin(player: Player) {
+  begin(player: Player, minAlt = 700) {
     this.heading = player.heading;
     frame(this.heading);
     this.ox = (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10);
@@ -67,7 +67,7 @@ export class Refuel {
     this.disconnects = 0;
     this.timeLeft = Refuel.TIME;
     // Tanker sits ahead so the player starts at the chosen offset.
-    this.pos.copy(player.pos).setY(THREE.MathUtils.clamp(player.pos.y, 700, 1800));
+    this.pos.copy(player.pos).setY(Math.max(minAlt, THREE.MathUtils.clamp(player.pos.y, 700, 1800)));
     this.pos.addScaledVector(fwd, DROGUE.z + this.oz).addScaledVector(right, -this.ox);
     this.pos.y -= DROGUE.y + this.oy;
     this.tanker.visible = true;

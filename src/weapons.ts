@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Player } from './player';
 import type { Enemy } from './enemies';
+import { MAX_HEIGHT } from './terrain';
 
 const MAX = 160;
 const RATE = 1 / 16;
@@ -26,6 +27,8 @@ const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
 export class Guns {
   private bullets: Bullet[] = [];
   private mesh: THREE.InstancedMesh;
+  /** Height of the ground under a point; set by the game. */
+  ground: (x: number, z: number) => number = () => 0;
   private cool = 0;
   private side = 1;
 
@@ -89,7 +92,7 @@ export class Guns {
           break;
         }
       }
-      if (b.pos.y < 0) b.life = 0;
+      if (b.pos.y < 0 || (b.pos.y < MAX_HEIGHT && b.pos.y < this.ground(b.pos.x, b.pos.z))) b.life = 0;
 
       if (b.life > 0) {
         q.setFromUnitVectors(NEG_Z, toC.copy(b.vel).normalize());

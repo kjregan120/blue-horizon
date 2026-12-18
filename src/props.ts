@@ -149,13 +149,14 @@ export class Boss {
   private heading = 0;
   private fireCooldown = 6;
   private smokeT = 0;
+  private turnCool = 0;
 
   constructor(scene: THREE.Scene, private fx: Effects) {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.2, flatShading: true });
     this.e = new Enemy(makeDestroyerGeometry(), mat);
     this.e.boss = true;
     this.e.radius = 40;
-    this.e.speed = 10;
+    this.e.speed = 7;
     scene.add(this.e.mesh);
   }
 
@@ -163,11 +164,11 @@ export class Boss {
     return this.e.alive;
   }
 
-  /** Put the ship on the water `dist` metres ahead of the player, crossing their path. */
-  spawn(player: Player, hp: number, dist = 5200) {
+  /** Put the ship on the water at (x, z), crossing the player's path. */
+  spawn(player: Player, hp: number, x: number, z: number) {
     const e = this.e;
     this.heading = player.heading + Math.PI / 2 + (Math.random() - 0.5) * 0.8;
-    e.pos.set(player.pos.x - Math.sin(player.heading) * dist, 9, player.pos.z - Math.cos(player.heading) * dist);
+    e.pos.set(x, 9, z);
     e.dir.set(-Math.sin(this.heading), 0, -Math.cos(this.heading));
     e.hp = this.maxHp = hp;
     e.alive = true;
@@ -191,7 +192,7 @@ export class Boss {
   }
 
   /** `tryFire(dir)` launches a surface-to-air missile; returns whether it left the rail. */
-  update(dt: number, player: Player, tryFire: (from: Enemy, dir: THREE.Vector3) => boolean) {
+  update(dt: number, player: Player, tryFire: (from: Enemy, dir: THREE.Vector3) => boolean, ground: (x: number, z: number) => number) {
     const e = this.e;
     if (!e.mesh.visible) return;
     if (this.sinking > 0) {
@@ -209,6 +210,14 @@ export class Boss {
       return;
     }
 
+    // Come about before running aground.
+    this.turnCool -= dt;
+    if (this.turnCool <= 0 && ground(e.pos.x + e.dir.x * 160, e.pos.z + e.dir.z * 160) > -6) {
+      this.turnCool = 20;
+      this.heading += Math.PI;
+      e.dir.negate();
+      e.mesh.rotation.y = this.heading;
+    }
     e.pos.addScaledVector(e.dir, e.speed * dt);
     e.mesh.position.set(e.pos.x, 0, e.pos.z);
 

@@ -40,6 +40,8 @@ const bz = new THREE.Vector3();
 
 export class Enemies {
   list: Enemy[] = [];
+  /** Height of the ground under a point; set by the game. */
+  ground: (x: number, z: number) => number = () => 0;
 
   constructor(scene: THREE.Scene, max = 14) {
     const geo = makeJetGeometry();
@@ -78,6 +80,7 @@ export class Enemies {
         THREE.MathUtils.clamp(player.pos.y + (Math.random() - 0.5) * 500, 250, 2200),
         player.pos.z - Math.cos(ang) * dist,
       );
+      e.pos.y = Math.max(e.pos.y, this.ground(e.pos.x, e.pos.z) + 250);
       e.dir.subVectors(player.pos, e.pos).normalize();
       e.speed = 175 + Math.random() * 35 + wave * 6;
       e.turnRate = 0.6 + Math.min(wave, 6) * 0.06 + Math.random() * 0.15;
@@ -122,7 +125,11 @@ export class Enemies {
         e.timer -= dt;
         if (e.timer <= 0) e.state = 'attack';
       }
-      if (e.pos.y < 160) desired.y = Math.max(desired.y, 0.35);
+      // Terrain avoidance: climb when the ground ahead comes up.
+      const gHere = this.ground(e.pos.x, e.pos.z);
+      const gAhead = Math.max(gHere, this.ground(e.pos.x + e.dir.x * 500, e.pos.z + e.dir.z * 500));
+      const clear = e.pos.y - gAhead;
+      if (clear < 200) desired.y = Math.max(desired.y, 0.35 + (200 - clear) / 300);
       if (e.pos.y > 2600) desired.y = Math.min(desired.y, -0.25);
       desired.y = THREE.MathUtils.clamp(desired.y, -0.7, 0.7);
       desired.normalize();
@@ -136,12 +143,13 @@ export class Enemies {
       e.bank += (targetBank - e.bank) * Math.min(1, dt * 3);
 
       e.pos.addScaledVector(e.dir, e.speed * dt);
+      if (e.pos.y < gHere + 30) e.pos.y = gHere + 30;
 
       // Fell far behind or away? Bring it back in front.
       if (dist > 6500) {
         const ang = player.heading + (Math.random() - 0.5) * 1.0;
         e.pos.set(player.pos.x - Math.sin(ang) * 3500, player.pos.y + (Math.random() - 0.5) * 300, player.pos.z - Math.cos(ang) * 3500);
-        e.pos.y = Math.max(e.pos.y, 250);
+        e.pos.y = Math.max(e.pos.y, 250, this.ground(e.pos.x, e.pos.z) + 250);
         e.dir.subVectors(player.pos, e.pos).normalize();
         e.state = 'attack';
       }
