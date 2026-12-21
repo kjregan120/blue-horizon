@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import type { Player } from './player';
+import type { Jet, Player } from './player';
 import type { Enemy } from './enemies';
 import { radialTexture, type Effects } from './fx';
 import { MAX_HEIGHT } from './terrain';
 
-type Owner = 'player' | 'enemy';
+/** `ally`: a teammate's, only drawn here. Their own device decides what it hits. */
+type Owner = 'player' | 'enemy' | 'ally';
 
 export interface Spec {
   maxSpeed: number;
@@ -40,6 +41,8 @@ export interface Missile {
   active: boolean;
   target: Enemy | null; // player missiles
   chasing: 'player' | Flare | null; // enemy missiles
+  /** An enemy missile after a teammate: only drawn here, their device decides whether it hits. */
+  mate: Pick<Jet, 'pos' | 'fwd' | 'speed'> | null;
   trailT: number; // metres flown since the last smoke puff
   closest: number; // closest approach to its target so far
   inWindow: boolean; // close enough that a hard break will shake it
@@ -49,7 +52,9 @@ export interface Missile {
 }
 
 const NEG_Z = new THREE.Vector3(0, 0, -1);
-const FLARE_POOL = 30;
+const FLARE_POOL = 30; // grows in a squad
+const MAX_FLARES = 120;
+const MAX_MISSILES = 64;
 const BURST_PAIRS = 3; // a burst is this many pairs...
 const BURST_GAP = 0.15; // ...this many seconds apart
 const FLARE_LIFE = 5;
@@ -94,6 +99,8 @@ export class Missiles {
   private burstPair = 0;
   /** Height of the ground under a point; set by the game. */
   ground: (x: number, z: number) => number = () => 0;
+  private makeMissile: () => Missile;
+  private makeFlare: () => Flare;
   /** The loadout picked before the mission. */
   playerSpec: Spec = PLAYER_MSL;
 
@@ -112,7 +119,7 @@ export class Missiles {
     const glowTex = radialTexture([[0, 'rgba(255,255,230,1)'], [0.3, 'rgba(255,200,90,0.9)'], [1, 'rgba(255,90,20,0)']]);
     const flareTex = radialTexture([[0, 'rgba(255,255,255,1)'], [0.2, 'rgba(255,250,200,0.95)'], [0.5, 'rgba(255,170,60,0.45)'], [1, 'rgba(255,120,20,0)']]);
 
-    for (let i = 0; i < 16; i++) {
+    this.makeMissile = () => {
       const g = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, white);
       const nose = new THREE.Mesh(noseGeo, dark);
@@ -124,22 +131,28 @@ export class Missiles {
       g.add(body, nose, f1, f2, flame);
       g.visible = false;
       scene.add(g);
-      this.list.push({
+      const m: Missile = {
         owner: 'player', spec: PLAYER_MSL, pos: new THREE.Vector3(), dir: new THREE.Vector3(), speed: 0,
-        age: 0, active: false, target: null, chasing: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, needRelease: false, mesh: g,
-      });
-    }
-    for (let i = 0; i < FLARE_POOL; i++) {
+        age: 0, active: false, target: null, chasing: null, mate: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, needRelease: false, mesh: g,
+      };
+      this.list.push(m);
+      return m;
+    };
+    this.makeFlare = () => {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: flareTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
       sprite.visible = false;
       sprite.scale.setScalar(9);
       scene.add(sprite);
-      this.flares.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, sprite });
-    }
+      const f: Flare = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, sprite };
+      this.flares.push(f);
+      return f;
+    };
+    for (let i = 0; i < 16; i++) this.makeMissile();
+    for (let i = 0; i < FLARE_POOL; i++) this.makeFlare();
   }
 
   private spawn(owner: Owner, from: THREE.Vector3, dir: THREE.Vector3, speed: number) {
-    const m = this.list.find((x) => !x.active);
+    const m = this.list.find((x) => !x.active) ?? (this.list.length < MAX_MISSILES ? this.makeMissile() : null);
     if (!m) return null;
     m.owner = owner;
     m.spec = owner === 'player' ? this.playerSpec : ENEMY_MSL;
@@ -150,6 +163,7 @@ export class Missiles {
     m.active = true;
     m.target = null;
     m.chasing = null;
+    m.mate = null;
     m.trailT = 0;
     m.closest = Infinity;
     m.inWindow = false;
@@ -171,6 +185,43 @@ export class Missiles {
     const m = this.spawn('enemy', from, dir, e.speed);
     if (m) m.chasing = 'player';
     return m;
+  }
+
+  /** An enemy missile as the host reported it: after us, or after a teammate. */
+  incoming(from: THREE.Vector3, dir: THREE.Vector3, speed: number, mate: Jet | null) {
+    const m = this.spawn('enemy', from, dir, speed);
+    if (!m) return null;
+    if (mate) m.mate = mate;
+    else m.chasing = 'player';
+    return m;
+  }
+
+  /** A teammate's missile, for show. */
+  fireAlly(jet: Jet, target: Enemy | null, side: number, spec: Spec) {
+    const from = tmp.copy(jet.pos).addScaledVector(jet.right, side * 2.5).addScaledVector(jet.up, -2.2);
+    const m = this.spawn('ally', from, jet.fwd, jet.speed);
+    if (!m) return;
+    m.spec = spec;
+    m.target = target;
+  }
+
+  /** A teammate's flares, for show: missiles after them mostly follow the flares here too. */
+  mateFlares(jet: Jet) {
+    const all: Flare[] = [];
+    for (let k = 0; k < BURST_PAIRS; k++) all.push(...this.eject(jet, k));
+    if (!all.length) return;
+    for (const m of this.list) {
+      if (!m.active || m.mate !== jet || Math.random() > 0.85) continue;
+      const f = all[Math.floor(Math.random() * all.length)];
+      m.mate = { pos: f.pos, fwd: f.vel, speed: 1 };
+    }
+  }
+
+  /** How many missiles are after this teammate, or after us. */
+  chasers(mate: Jet | null) {
+    let n = 0;
+    for (const m of this.list) if (m.active && m.owner === 'enemy' && (mate ? m.mate === mate : m.chasing === 'player')) n++;
+    return n;
   }
 
   /**
@@ -198,10 +249,17 @@ export class Missiles {
   private ejectPair(player: Player) {
     this.burstLeft--;
     this.burstT = BURST_GAP;
-    const k = this.burstPair++;
+    return this.eject(player, this.burstPair++);
+  }
+
+  private freeFlare() {
+    return this.flares.find((x) => x.life <= 0) ?? (this.flares.length < MAX_FLARES ? this.makeFlare() : null);
+  }
+
+  private eject(player: Jet, k: number) {
     const pair: Flare[] = [];
     for (const side of [-1, 1]) {
-      const f = this.flares.find((x) => x.life <= 0);
+      const f = this.freeFlare();
       if (!f) break;
       f.pos.copy(player.pos).addScaledVector(player.up, -3).addScaledVector(player.fwd, -6);
       // Each pair fans out wider and lower than the one before.
@@ -217,7 +275,7 @@ export class Missiles {
 
   /** An ace's decoy: one flare dropped behind and below, for show. */
   flaresFrom(e: Enemy) {
-    const f = this.flares.find((x) => x.life <= 0);
+    const f = this.freeFlare();
     if (!f) return;
     f.pos.copy(e.pos).addScaledVector(e.dir, -8);
     f.vel.copy(e.dir).multiplyScalar(e.speed * 0.5);
@@ -240,7 +298,7 @@ export class Missiles {
   clear(owner?: Owner) {
     if (!owner) this.burstLeft = 0;
     for (const m of this.list) {
-      if (owner && m.owner !== owner) continue;
+      if (owner && (m.owner !== owner || m.mate)) continue; // a teammate's fight goes on
       m.active = false;
       m.mesh.visible = false;
     }
@@ -288,6 +346,16 @@ export class Missiles {
           goalVel = m.target.dir;
           goalSpeed = m.target.speed;
         } else m.target = null;
+      } else if (m.owner === 'ally') {
+        if (m.target?.alive) {
+          goal = m.target.pos;
+          goalVel = m.target.dir;
+          goalSpeed = m.target.speed;
+        } else m.target = null;
+      } else if (m.mate) {
+        goal = m.mate.pos;
+        goalVel = m.mate.fwd;
+        goalSpeed = m.mate.speed;
       } else if (m.chasing === 'player') {
         if (playerAlive) {
           goal = player.pos;
@@ -307,8 +375,9 @@ export class Missiles {
         // Overshoot: once a missile has gone past its target and the gap is
         // opening again, it can't come back around. Timing a hard break turn
         // so it flies past is how you dodge without flares.
-        if (m.owner === 'enemy' && m.chasing === 'player' && m.closest < OVERSHOOT_RANGE && dist > m.closest + 25) {
+        if (m.owner === 'enemy' && (m.chasing === 'player' || m.mate) && m.closest < OVERSHOOT_RANGE && dist > m.closest + 25) {
           m.chasing = null;
+          m.mate = null;
           goal = null;
         }
         m.closest = Math.min(m.closest, dist);
@@ -342,6 +411,7 @@ export class Missiles {
           // Target slipped outside the seeker: the missile flies on blind.
           m.target = null;
           m.chasing = null;
+          m.mate = null;
         } else if (off > 1e-4) {
           m.dir.lerp(aim, Math.min(1, (s.turn * dt) / off)).normalize();
         }
@@ -369,6 +439,13 @@ export class Missiles {
             boom = true;
             break;
           }
+        }
+      } else if (m.mate || m.owner === 'ally') {
+        const at = m.mate?.pos ?? (m.target?.alive ? m.target.pos : null);
+        const fuse = Math.max(s.fuse, m.target?.radius ?? 0);
+        if (at && segDist2(segFrom, m.pos, at) < fuse * fuse) {
+          ev.burst(m.pos);
+          boom = true;
         }
       } else if (playerAlive && m.chasing === 'player' && segDist2(segFrom, m.pos, player.pos) < s.fuse * s.fuse) {
         ev.hitPlayer(m);

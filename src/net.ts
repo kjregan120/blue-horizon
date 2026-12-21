@@ -16,6 +16,31 @@ export const MAX_SEATS = 8;
 /** A game message: `t` says which kind. The relay adds who sent it. */
 export type Msg = { t: string } & Record<string, unknown>;
 
+/** Is `a` a list of `n` real numbers? Messages come from other devices, so check before use. */
+export const numbers = (a: unknown, n: number): a is number[] =>
+  Array.isArray(a) && a.length === n && a.every((x) => Number.isFinite(x));
+
+/** Turns another device's clock into ours, from the times stamped on its messages. */
+export class Clock {
+  private offset = 0; // our clock minus theirs, at the quickest delivery seen
+
+  hear(at: number, fresh: boolean) {
+    const offset = performance.now() - at;
+    // The quickest delivery is the best guess at the clocks' difference; creep
+    // up slowly in case the line itself has become slower.
+    if (fresh || offset < this.offset) this.offset = offset;
+    else this.offset += (offset - this.offset) * 0.02;
+  }
+
+  /** The time on their clock now, as far as we can tell. */
+  get now() {
+    return performance.now() - this.offset;
+  }
+}
+
+/** Development only: `?lag=150` delays everything that arrives, with stalls, like a poor phone line. */
+const LAG = import.meta.env.DEV ? Number(new URLSearchParams(location.search).get('lag')) || 0 : 0;
+
 interface Seat {
   code: string;
   token: string;
@@ -153,11 +178,17 @@ export class Net {
     const q = new URLSearchParams({ code: this.me.code, token: this.me.token });
     const ws = new WebSocket(`${API.replace(/^http/, 'ws')}ws?${q}`);
     this.ws = ws;
-    ws.onmessage = (e) => {
+    const read = (e: MessageEvent) => {
       if (this.ws !== ws) return;
       const data = JSON.parse(e.data as string) as Sys | { from: number; m: Msg };
       if ('sys' in data) this.system(data);
       else this.onMessage(data.from, data.m);
+    };
+    let due = 0;
+    ws.onmessage = !LAG ? read : (e) => {
+      const now = performance.now();
+      due = Math.max(due, now + LAG * (0.8 + Math.random() * 0.4) + (Math.random() < 0.01 ? 400 : 0));
+      setTimeout(read, due - now, e);
     };
     ws.onclose = () => {
       if (this.ws !== ws) return; // replaced, or we left

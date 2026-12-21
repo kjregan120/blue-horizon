@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { makeJetGeometry, type Player } from './player';
+import { makeJetGeometry, type Jet, type Player } from './player';
 import { radialTexture } from './fx';
-import { MAX_SEATS, type Msg } from './net';
+import { Clock, MAX_SEATS, numbers, type Msg } from './net';
 
 /** Seat number → call sign and colour, the same on every device. */
 export const CALL_SIGNS = ['VIPER', 'GHOST', 'MAKO', 'RAVEN', 'COMET', 'TALON', 'BLAZE', 'ORBIT'];
@@ -20,28 +20,34 @@ interface Pose {
   boost: boolean;
 }
 
-export interface Wingman {
+/** A teammate. Its Jet part is kept up to date even while it isn't drawn. */
+export interface Wingman extends Jet {
   seat: number;
   name: string;
   color: string;
-  /** In the air and drawn right now. */
+  /** In the air, in the same fight. */
+  flying: boolean;
+  /** ...and drawn right now. */
   visible: boolean;
-  pos: THREE.Vector3;
+  /** Just respawned: bandits hold their fire. */
+  shielded: boolean;
+  firing: boolean;
+  /** Time to the next tracer. */
+  gunT: number;
 }
 
 interface Track extends Wingman {
   mesh: THREE.Mesh;
   burner: THREE.Sprite;
   poses: Pose[];
-  offset: number; // our clock minus theirs, at the quickest delivery seen
+  clock: Clock;
   heard: number; // our clock
 }
 
-const fwd = new THREE.Vector3();
 const round = (n: number, k: number) => Math.round(n * k) / k;
 
 /** This jet's position, as sent to the squad. */
-export function poseOf(p: Player): Msg {
+export function poseOf(p: Player, shielded: boolean, firing: boolean): Msg {
   return {
     t: 'pose',
     at: Math.round(performance.now()),
@@ -49,11 +55,10 @@ export function poseOf(p: Player): Msg {
     q: p.quat.toArray().map((n) => round(n, 1e4)),
     v: Math.round(p.speed),
     b: p.boosting ? 1 : 0,
+    s: shielded ? 1 : 0,
+    g: firing ? 1 : 0,
   };
 }
-
-const numbers = (a: unknown, n: number): a is number[] =>
-  Array.isArray(a) && a.length === n && a.every((x) => Number.isFinite(x));
 
 /** The other pilots' jets, drawn from the positions they send. */
 export class Wingmen {
@@ -64,6 +69,10 @@ export class Wingmen {
 
   get list(): Wingman[] {
     return [...this.tracks.values()];
+  }
+
+  get(seat: number): Wingman | undefined {
+    return this.tracks.get(seat);
   }
 
   /** A position arrived. Damaged ones are ignored. */
@@ -77,12 +86,10 @@ export class Wingmen {
     // A new page (its clock starts again), a long gap or a jump: start afresh.
     if (last && (at < last.at - 1000 || at - last.at > LOST || pos.distanceTo(last.pos) > JUMP)) t.poses.length = 0;
     else if (last && at <= last.at) return;
-    const offset = now - at;
-    // The quickest delivery is the best guess at the clocks' difference; creep
-    // up slowly in case the line itself has become slower.
-    if (!t.poses.length || offset < t.offset) t.offset = offset;
-    else t.offset += (offset - t.offset) * 0.02;
+    t.clock.hear(at, !t.poses.length);
     t.heard = now;
+    t.shielded = !!m.s;
+    t.firing = !!m.g;
     t.poses.push({ at, pos, quat: new THREE.Quaternion().fromArray(m.q).normalize(), speed: Number(m.v) || 0, boost: !!m.b });
     if (t.poses.length > 30) t.poses.shift();
   }
@@ -94,7 +101,7 @@ export class Wingmen {
     t.poses.length = 0;
     t.mesh.visible = false;
     const at = t.visible ? t.pos.clone() : null;
-    t.visible = false;
+    t.visible = t.flying = t.firing = false;
     return at;
   }
 
@@ -117,10 +124,11 @@ export class Wingmen {
     const now = performance.now();
     for (const t of this.tracks.values()) {
       const p = t.poses;
-      t.visible = show && p.length > 0 && now - t.heard < LOST;
+      t.flying = p.length > 0 && now - t.heard < LOST;
+      t.visible = show && t.flying;
       t.mesh.visible = t.visible;
-      if (!t.visible) continue;
-      const at = now - t.offset - DELAY;
+      if (!t.flying) continue;
+      const at = t.clock.now - DELAY;
       while (p.length > 2 && p[1].at <= at) p.shift();
       const a = p[0];
       const b = p[1];
@@ -131,11 +139,16 @@ export class Wingmen {
       } else {
         // Nothing newer yet: fly on for a moment.
         const l = b ?? a;
-        fwd.set(0, 0, -1).applyQuaternion(l.quat);
-        t.pos.copy(l.pos).addScaledVector(fwd, (l.speed * THREE.MathUtils.clamp(at - l.at, 0, GUESS)) / 1000);
+        t.fwd.set(0, 0, -1).applyQuaternion(l.quat);
+        t.pos.copy(l.pos).addScaledVector(t.fwd, (l.speed * THREE.MathUtils.clamp(at - l.at, 0, GUESS)) / 1000);
         t.mesh.quaternion.copy(l.quat);
       }
       t.mesh.position.copy(t.pos);
+      t.fwd.set(0, 0, -1).applyQuaternion(t.mesh.quaternion);
+      t.right.set(1, 0, 0).applyQuaternion(t.mesh.quaternion);
+      t.up.set(0, 1, 0).applyQuaternion(t.mesh.quaternion);
+      t.heading = Math.atan2(-t.fwd.x, -t.fwd.z);
+      t.speed = p[p.length - 1].speed;
       t.burner.scale.setScalar((p[p.length - 1].boost ? 3.8 : 2.4) + Math.random() * 0.5);
     }
   }
@@ -153,7 +166,11 @@ export class Wingmen {
     mesh.add(burner);
     mesh.visible = false;
     this.scene.add(mesh);
-    const t: Track = { seat, name: CALL_SIGNS[seat], color, visible: false, pos: new THREE.Vector3(), mesh, burner, poses: [], offset: 0, heard: 0 };
+    const t: Track = {
+      seat, name: CALL_SIGNS[seat], color, flying: false, visible: false, shielded: false, firing: false, gunT: 0,
+      pos: new THREE.Vector3(), fwd: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0),
+      speed: 0, heading: 0, mesh, burner, poses: [], clock: new Clock(), heard: 0,
+    };
     this.tracks.set(seat, t);
     return t;
   }

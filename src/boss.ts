@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Player } from './player';
+import type { Jet } from './player';
+import { numbers } from './net';
 import { Enemy } from './enemies';
 import type { Effects } from './fx';
 import { makeAirbaseGeometry, makeBatteryGeometry, makeCommandJetGeometry, makeDestroyerGeometry } from './props';
@@ -48,7 +49,7 @@ export class Boss {
   wrecked = 0;
   private geos = new Map<BossKind, THREE.BufferGeometry>();
   private mat: THREE.MeshStandardMaterial;
-  private heading = 0;
+  heading = 0;
   private bank = 0;
   private fireCooldown = 6;
   private smokeT = 0;
@@ -56,6 +57,8 @@ export class Boss {
   private scrambleT = 0;
   private scrambles = 0;
   private fallSpeed = 0;
+  /** Squads: where the host last said it was, moved on since. */
+  private reported = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, private fx: Effects) {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.2, flatShading: true });
@@ -72,8 +75,8 @@ export class Boss {
     return BOSSES[this.kind];
   }
 
-  /** Place the target with its base at (x, y, z). */
-  spawn(kind: BossKind, player: Player, hp: number, x: number, y: number, z: number) {
+  /** Place the target with its base at (x, y, z). `heading` copies the host's instead of picking one. */
+  spawn(kind: BossKind, player: Jet, hp: number, x: number, y: number, z: number, heading?: number) {
     const e = this.e;
     const t = BOSSES[kind];
     this.kind = kind;
@@ -83,10 +86,11 @@ export class Boss {
     // Ships cross your path, the battery's guns face you, the runway lies
     // across your nose and the command jet heads off to one side.
     const turn = { ship: Math.PI / 2 + (Math.random() - 0.5) * 0.8, battery: Math.PI, airbase: 1.1, jet: 0.9 }[kind];
-    this.heading = player.heading + turn;
+    this.heading = heading ?? player.heading + turn;
     e.radius = t.radius;
     e.speed = t.speed;
     e.pos.set(x, y + t.aimY, z);
+    this.reported.copy(e.pos);
     e.dir.set(-Math.sin(this.heading), 0, -Math.cos(this.heading));
     e.hp = e.maxHp = this.maxHp = hp;
     e.alive = true;
@@ -134,7 +138,7 @@ export class Boss {
    */
   update(
     dt: number,
-    player: Player,
+    player: Jet,
     tryFire: (from: Enemy, dir: THREE.Vector3) => boolean,
     ground: Ground,
     scramble: (from: THREE.Vector3, dir: THREE.Vector3) => void,
@@ -159,6 +163,57 @@ export class Boss {
       }
     }
 
+    this.showDamage(dt);
+
+    // Missiles once you're in range.
+    this.fireCooldown -= dt;
+    const dist = toP.subVectors(player.pos, e.pos).length();
+    if (this.fireCooldown <= 0 && dist < 4200 && dist > 500) {
+      launch.copy(toP).divideScalar(dist);
+      if (this.kind !== 'jet') launch.y = Math.max(launch.y, 0.5);
+      launch.normalize();
+      const [base, extra] = this.type.reload;
+      this.fireCooldown = tryFire(e, launch) ? (base + Math.random() * extra) * this.reload : 1;
+    }
+  }
+
+  /** Its position and health, for the squad. */
+  report() {
+    const r = (n: number, k: number) => Math.round(n * k) / k;
+    return [...this.e.pos.toArray().map((n) => r(n, 10)), r(this.heading, 1e3), r(this.bank, 1e3), r(this.e.hp, 10)];
+  }
+
+  /** The host's report. */
+  hear(row: unknown) {
+    if (!this.alive || !numbers(row, 6)) return;
+    const [x, y, z, heading, bank, hp] = row;
+    this.reported.set(x, y, z);
+    this.heading = heading;
+    this.bank = bank;
+    this.e.hp = Math.min(this.e.hp, hp);
+  }
+
+  /** `update` for pilots who aren't the host: it moves so steadily that easing towards the reports is enough. */
+  follow(dt: number, ground: Ground) {
+    const e = this.e;
+    if (!e.mesh.visible) return;
+    if (this.wrecked > 0) {
+      this.updateWreck(dt, ground);
+      return;
+    }
+    if (this.type.speed) {
+      e.dir.set(-Math.sin(this.heading), 0, -Math.cos(this.heading));
+      this.reported.addScaledVector(e.dir, e.speed * dt);
+      e.pos.addScaledVector(e.dir, e.speed * dt).lerp(this.reported, Math.min(1, dt * 3));
+      e.mesh.position.copy(e.pos);
+      if (this.kind === 'ship') e.mesh.position.y = 0;
+      e.mesh.rotation.set(0, this.heading, this.bank, 'YXZ');
+    }
+    this.showDamage(dt);
+  }
+
+  private showDamage(dt: number) {
+    const e = this.e;
     // Burning once badly hurt.
     if (e.hp < this.maxHp * 0.5) {
       this.smokeT += dt * (e.hp < this.maxHp * 0.25 ? 16 : 7);
@@ -173,17 +228,6 @@ export class Boss {
       this.mat.emissive.setRGB(1, 0.55, 0.2);
       this.mat.emissiveIntensity = Math.max(0, e.flash * 4);
     } else if (this.mat.emissiveIntensity !== 0) this.mat.emissiveIntensity = 0;
-
-    // Missiles once you're in range.
-    this.fireCooldown -= dt;
-    const dist = toP.subVectors(player.pos, e.pos).length();
-    if (this.fireCooldown <= 0 && dist < 4200 && dist > 500) {
-      launch.copy(toP).divideScalar(dist);
-      if (this.kind !== 'jet') launch.y = Math.max(launch.y, 0.5);
-      launch.normalize();
-      const [base, extra] = this.type.reload;
-      this.fireCooldown = tryFire(e, launch) ? (base + Math.random() * extra) * this.reload : 1;
-    }
   }
 
   private sail(dt: number, ground: Ground) {
@@ -200,7 +244,7 @@ export class Boss {
     e.mesh.position.set(e.pos.x, 0, e.pos.z);
   }
 
-  private fly(dt: number, player: Player, ground: Ground) {
+  private fly(dt: number, player: Jet, ground: Ground) {
     const e = this.e;
     toP.subVectors(player.pos, e.pos);
     // Wide, stately turns that keep it in the fight: come back when far, else cruise.

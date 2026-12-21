@@ -1,11 +1,28 @@
 import * as THREE from 'three';
-import { makeJetGeometry, type Player } from './player';
+import { makeJetGeometry, type Jet } from './player';
 import { makeHeavyGeometry } from './props';
 import { radialTexture } from './fx';
+import { Clock, numbers } from './net';
 
 export const ENEMY_RADIUS = 14; // generous hit sphere: friendly to touch aiming
 
+/** Most bandits in the air at once. Only squads get near it. */
+export const MAX_BANDITS = 24;
+
+const DELAY = 160; // ms in the past that the host's bandits are drawn, to glide between its reports
+const GUESS = 250; // ms flown on when reports stop
+const JUMP = 400; // metres between two reports: moved, not flown
+const GHOST = 1500; // ms the host gets to confirm a bandit we shot down
+
 type State = 'attack' | 'extend';
+
+/** One of the host's reports of a bandit. */
+interface Sample {
+  at: number;
+  pos: THREE.Vector3;
+  dir: THREE.Vector3;
+  bank: number;
+}
 
 /** F fighter, D dart, H heavy, A ace. Waves are written as strings of these. */
 export type Kind = 'F' | 'D' | 'H' | 'A';
@@ -34,8 +51,16 @@ export const TYPES: Record<Kind, Type> = {
   A: { name: 'ACES', tag: 'ACE', hp: 8, speed: 25, turn: 1.5, scale: 1.2, radius: ENEMY_RADIUS, span: 7.2, reload: 0.8, reach: 2600, flares: 1, worth: 4 },
 };
 
+const KINDS = Object.keys(TYPES) as Kind[];
+
 export class Enemy {
   mesh: THREE.Mesh;
+  /** The same on every device in a squad. The mission's big target is 0. */
+  id = 0;
+  /** Whom it's after. */
+  prey!: Jet;
+  /** Flying to the host's reports instead of its own mind. */
+  samples: Sample[] = [];
   pos = new THREE.Vector3();
   dir = new THREE.Vector3(0, 0, 1);
   speed = 190;
@@ -82,7 +107,13 @@ export class Enemies {
   /** Difficulty: multiplies the time between missiles. */
   reload = 1;
 
-  constructor(scene: THREE.Scene, max = 14) {
+  private lastId = 0;
+  private clock = new Clock();
+  private lastAt = -Infinity;
+  /** Shot down here, but the host hasn't said so yet: id → when to believe the host again. */
+  private ghosts = new Map<number, number>();
+
+  constructor(scene: THREE.Scene, max = MAX_BANDITS) {
     const dart = makeJetGeometry('#f0a02c', '#b88a5a', '#c99a66');
     dart.scale(0.68, 0.85, 1.15);
     this.geos = {
@@ -121,28 +152,37 @@ export class Enemies {
     at.needsUpdate = true;
   }
 
-  private ready(e: Enemy, kind: Kind, wave: number) {
+  private dress(e: Enemy, kind: Kind, id: number) {
     const t = TYPES[kind];
+    e.id = id;
     e.kind = kind;
     e.mesh.geometry = this.geos[kind];
     e.mesh.scale.setScalar(t.scale);
     e.radius = t.radius;
     e.hp = e.maxHp = t.hp;
     e.flares = t.flares;
-    e.speed = 175 + Math.random() * 35 + Math.min(wave, 8) * 6 + t.speed;
-    e.turnRate = (0.6 + Math.min(wave, 6) * 0.06 + Math.random() * 0.15) * t.turn;
-    e.state = 'attack';
-    e.timer = e.bank = e.flash = 0;
-    e.fireCooldown = (4 + Math.random() * 5) * this.reload;
+    e.bank = e.flash = 0;
+    e.samples.length = 0;
     e.alive = true;
     e.mesh.visible = true;
   }
 
+  private ready(e: Enemy, kind: Kind, wave: number, prey: Jet) {
+    const t = TYPES[kind];
+    this.dress(e, kind, ++this.lastId);
+    e.prey = prey;
+    e.speed = 175 + Math.random() * 35 + Math.min(wave, 8) * 6 + t.speed;
+    e.turnRate = (0.6 + Math.min(wave, 6) * 0.06 + Math.random() * 0.15) * t.turn;
+    e.state = 'attack';
+    e.timer = 0;
+    e.fireCooldown = (4 + Math.random() * 5) * this.reload;
+  }
+
   /** One bandit taking off from a given spot (the airbase). */
-  launch(kind: Kind, pos: THREE.Vector3, dir: THREE.Vector3, wave: number) {
+  launch(kind: Kind, pos: THREE.Vector3, dir: THREE.Vector3, wave: number, prey: Jet) {
     const e = this.list.find((x) => !x.alive);
     if (!e) return;
-    this.ready(e, kind, wave);
+    this.ready(e, kind, wave, prey);
     e.pos.copy(pos);
     e.dir.copy(dir).normalize();
   }
@@ -153,7 +193,13 @@ export class Enemies {
     return n;
   }
 
+  find(id: number) {
+    return this.list.find((e) => e.alive && e.id === id);
+  }
+
   clear() {
+    this.ghosts.clear();
+    this.lastAt = -Infinity;
     for (const e of this.list) {
       e.alive = false;
       e.mesh.visible = false;
@@ -161,12 +207,13 @@ export class Enemies {
     this.updateGlow();
   }
 
-  /** Spawn a wave of bandits ahead of the player, spread across the windscreen. */
-  spawnWave(kinds: string, player: Player, wave: number) {
+  /** Spawn a wave of bandits, each ahead of the jet that `next` gives it, spread across the windscreen. */
+  spawnWave(kinds: string, next: () => Jet, wave: number) {
     let spawned = 0;
     for (const e of this.list) {
       if (spawned >= kinds.length) break;
       if (e.alive) continue;
+      const player = next();
       const ang = player.heading + (Math.random() - 0.5) * 1.3;
       const dist = 2600 + Math.random() * 1400;
       e.pos.set(
@@ -176,18 +223,19 @@ export class Enemies {
       );
       e.pos.y = Math.max(e.pos.y, this.ground(e.pos.x, e.pos.z) + 250);
       e.dir.subVectors(player.pos, e.pos).normalize();
-      this.ready(e, kinds[spawned] as Kind, wave);
+      this.ready(e, kinds[spawned] as Kind, wave, player);
       spawned++;
     }
   }
 
   /**
-   * `tryFire` is asked when a bandit has the player in its sights; it returns
+   * `tryFire` is asked when a bandit has its prey in its sights; it returns
    * true if a missile actually left the rail.
    */
-  update(dt: number, player: Player, wave: number, tryFire: (e: Enemy) => boolean) {
+  update(dt: number, wave: number, tryFire: (e: Enemy) => boolean) {
     for (const e of this.list) {
       if (!e.alive) continue;
+      const player = e.prey;
       const toP = tmpA.subVectors(player.pos, e.pos);
       const dist = toP.length();
 
@@ -239,23 +287,109 @@ export class Enemies {
         e.state = 'attack';
       }
 
-      // Orientation: nose along dir, rolled by bank.
-      bz.copy(e.dir).negate();
-      by.copy(UP).applyAxisAngle(e.dir, e.bank);
-      bx.crossVectors(by, bz).normalize();
-      by.crossVectors(bz, bx);
-      basis.makeBasis(bx, by, bz);
-      e.mesh.quaternion.setFromRotationMatrix(basis);
-      e.mesh.position.copy(e.pos);
+      this.show(e, dt);
+    }
+    this.updateGlow();
+  }
 
-      const mat = e.mesh.material as THREE.MeshStandardMaterial;
-      if (e.flash > 0) {
-        e.flash -= dt;
-        mat.emissive.setRGB(1, 0.55, 0.2);
-        mat.emissiveIntensity = Math.max(0, e.flash * 8);
-      } else if (mat.emissiveIntensity !== 0) {
-        mat.emissiveIntensity = 0;
+  /** Put the model where the bandit is. */
+  private show(e: Enemy, dt: number) {
+    // Orientation: nose along dir, rolled by bank.
+    bz.copy(e.dir).negate();
+    by.copy(UP).applyAxisAngle(e.dir, e.bank);
+    bx.crossVectors(by, bz).normalize();
+    by.crossVectors(bz, bx);
+    basis.makeBasis(bx, by, bz);
+    e.mesh.quaternion.setFromRotationMatrix(basis);
+    e.mesh.position.copy(e.pos);
+
+    const mat = e.mesh.material as THREE.MeshStandardMaterial;
+    if (e.flash > 0) {
+      e.flash -= dt;
+      mat.emissive.setRGB(1, 0.55, 0.2);
+      mat.emissiveIntensity = Math.max(0, e.flash * 8);
+    } else if (mat.emissiveIntensity !== 0) {
+      mat.emissiveIntensity = 0;
+    }
+  }
+
+  // ---- squads: the host flies the bandits and reports them, the others draw them
+
+  /** Every live bandit, for the squad. */
+  report() {
+    const r = (n: number, k: number) => Math.round(n * k) / k;
+    return this.list.filter((e) => e.alive).map((e) => [
+      e.id, KINDS.indexOf(e.kind), ...e.pos.toArray().map((n) => r(n, 10)), ...e.dir.toArray().map((n) => r(n, 1e3)),
+      r(e.bank, 100), r(e.hp, 10), e.flares, Math.round(e.speed),
+    ]);
+  }
+
+  /** The host's report, stamped with its clock. Damaged rows are ignored. */
+  hear(at: number, rows: unknown[]) {
+    if (at <= this.lastAt) return;
+    this.clock.hear(at, this.lastAt === -Infinity);
+    this.lastAt = at;
+    const now = performance.now();
+    const there = new Set<number>();
+    for (const row of rows) {
+      if (!numbers(row, 12)) continue;
+      const [id, kind, x, y, z, dx, dy, dz, bank, hp, flares, speed] = row;
+      const ghost = this.ghosts.get(id);
+      if (!KINDS[kind] || (ghost && now < ghost)) continue;
+      there.add(id);
+      let e = this.find(id);
+      const fresh = !e;
+      if (!e) {
+        e = this.list.find((s) => !s.alive);
+        if (!e) continue;
+        this.dress(e, KINDS[kind], id);
+        e.hp = hp;
+        e.flares = flares;
       }
+      // Our own hits may not have reached the host yet, and nothing heals.
+      e.hp = Math.min(e.hp, hp);
+      e.flares = Math.min(e.flares, flares);
+      e.speed = speed;
+      const pos = new THREE.Vector3(x, y, z);
+      const last = e.samples[e.samples.length - 1];
+      if (last && last.pos.distanceTo(pos) > JUMP) e.samples.length = 0;
+      e.samples.push({ at, pos, dir: new THREE.Vector3(dx, dy, dz).normalize(), bank });
+      if (e.samples.length > 20) e.samples.shift();
+      if (fresh) {
+        e.pos.copy(pos);
+        e.dir.copy(e.samples[0].dir);
+      }
+    }
+    for (const e of this.list) {
+      if (e.alive && !there.has(e.id)) e.alive = e.mesh.visible = false;
+    }
+  }
+
+  /** We shot this one down: keep it gone until the host agrees, or doesn't. */
+  ghost(e: Enemy) {
+    this.ghosts.set(e.id, performance.now() + GHOST);
+  }
+
+  /** `update` for pilots who aren't the host: fly along the reports. */
+  follow(dt: number) {
+    const at = this.clock.now - DELAY;
+    for (const e of this.list) {
+      if (!e.alive || !e.samples.length) continue;
+      const s = e.samples;
+      while (s.length > 2 && s[1].at <= at) s.shift();
+      const [a, b] = s;
+      if (b && at < b.at) {
+        const k = THREE.MathUtils.clamp((at - a.at) / (b.at - a.at), 0, 1);
+        e.pos.lerpVectors(a.pos, b.pos, k);
+        e.dir.lerpVectors(a.dir, b.dir, k).normalize();
+        e.bank = a.bank + (b.bank - a.bank) * k;
+      } else {
+        const l = b ?? a;
+        e.pos.copy(l.pos).addScaledVector(l.dir, (e.speed * THREE.MathUtils.clamp(at - l.at, 0, GUESS)) / 1000);
+        e.dir.copy(l.dir);
+        e.bank = l.bank;
+      }
+      this.show(e, dt);
     }
     this.updateGlow();
   }

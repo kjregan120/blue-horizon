@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Player } from './player';
+import type { Jet, Player } from './player';
 import type { Enemy } from './enemies';
 import { radialTexture } from './fx';
 import { MAX_HEIGHT } from './terrain';
@@ -135,6 +135,17 @@ export class Guns {
     at.needsUpdate = true;
     this.mesh.instanceMatrix.needsUpdate = true;
     return fired;
+  }
+
+  /** One tracer from a teammate's guns, for show. */
+  tracer(jet: Jet) {
+    const b = this.bullets.find((x) => x.life <= 0);
+    if (!b) return;
+    this.side = -this.side;
+    b.vel.copy(jet.fwd).multiplyScalar(MUZZLE + jet.speed);
+    b.pos.copy(jet.pos).addScaledVector(jet.right, this.side * 3.2).addScaledVector(jet.fwd, 6 + Math.random() * 60);
+    b.prev.copy(b.pos);
+    b.life = LIFE;
   }
 
   clear() {

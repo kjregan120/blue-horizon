@@ -9,6 +9,16 @@ const MAX_PITCH = 1.2;
 const CRUISE = 210; // m/s
 const BOOST = 330;
 
+/** A jet as others see it: this device's Player, or a teammate's. */
+export interface Jet {
+  pos: THREE.Vector3;
+  fwd: THREE.Vector3;
+  right: THREE.Vector3;
+  up: THREE.Vector3;
+  speed: number;
+  heading: number;
+}
+
 /**
  * Arcade flight: the stick banks and pitches the jet, bank turns it, and it levels
  * itself gently when you let go. It never flips upside down, which keeps touch play easy.

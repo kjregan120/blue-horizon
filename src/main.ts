@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import './style.css';
 import { Input } from './input';
 import { World } from './world';
-import { Player, makeJetGeometry } from './player';
-import { Enemies, TYPES, type Enemy, type Kind } from './enemies';
+import { Player, makeJetGeometry, type Jet } from './player';
+import { Enemies, MAX_BANDITS, TYPES, type Enemy, type Kind } from './enemies';
 import { GUN_DAMAGE, Guns } from './weapons';
 import { Effects, radialTexture } from './fx';
 import { Hud, POPUP_LIFE, readSafeArea, type Popup } from './hud';
@@ -17,10 +17,11 @@ import { store } from './store';
 import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty';
 import { saveSettings, settings } from './settings';
 import { recordRun, topRuns } from './scores';
-import { Pilot } from './pilot';
-import { Net } from './net';
+import { Pilot, RESPAWN_SHIELD } from './pilot';
+import { Net, numbers, type Msg } from './net';
+import { HitReport, crowd, crowded, type BossPlace, type Stage } from './coop';
 import { Lobby } from './squad';
-import { CALL_SIGNS, Wingmen, poseOf } from './wingmen';
+import { CALL_SIGNS, Wingmen, poseOf, type Wingman } from './wingmen';
 
 type GameState = 'title' | 'squad' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
@@ -315,10 +316,15 @@ function showSquad(note = '') {
 net.onChange = () => lobby.draw();
 net.onArrive = (seat) => {
   lobby.arrived(seat);
+  if (follows() && seat === net.host && inMission()) hail(); // one of us was cut off: catch up
   if (state === 'flight') flash(`${CALL_SIGNS[seat]} IS HERE`, 1.6);
 };
-net.onAway = (seat) => void wingmen.lose(seat);
+net.onAway = (seat) => {
+  present.delete(seat);
+  wingmen.lose(seat);
+};
 net.onGone = (seat) => {
+  present.delete(seat);
   wingmen.remove(seat);
   if (state === 'flight') flash(`${CALL_SIGNS[seat]} LEFT`, 1.6);
 };
@@ -328,8 +334,17 @@ net.onEnd = (why) => {
   showSquad(why);
 };
 net.onMessage = (from, m) => {
-  if (lobby.hear(from, m)) return;
-  if (m.t === 'pose') wingmen.hear(from, m);
+  if (lobby.hear(from, m)) {
+    if (from === net.host && m.t === 'setup' && !m.flying && inMission() && phase !== 'approach') showSquad('The host stopped the mission.');
+    return;
+  }
+  if (net.isHost ? hearPilot(from, m) : from === net.host && hearHost(m)) return;
+  const mate = wingmen.get(from);
+  if (m.t === 'fire' && mate?.visible) {
+    const target = m.id === 0 ? boss.e : enemies.find(Number(m.id));
+    missiles.fireAlly(mate, target ?? null, m.s === 1 ? 1 : -1, (LOADOUTS[Number(m.k)] ?? LOADOUTS[1]).spec);
+  } else if (m.t === 'flares' && mate?.flying) missiles.mateFlares(mate);
+  else if (m.t === 'pose') wingmen.hear(from, m);
   else if (m.t === 'gone') {
     const at = wingmen.lose(from);
     if (at && m.boom && state === 'flight') {
@@ -358,10 +373,286 @@ function sendPose(dt: number, flying: boolean) {
   if (seen && poseT < POSE_GAP) return;
   poseT = seen ? Math.min(poseT - POSE_GAP, POSE_GAP) : 0;
   seen = true;
-  net.sendLossy(poseOf(player));
+  net.sendLossy(poseOf(player, me.shield > 0, input.fire));
+}
+
+// ---------------------------------------------------------------- one mission, many pilots (see coop.ts)
+
+/** In a squad, flying the host's mission. */
+const follows = () => net.active && !net.isHost;
+/** In a squad, running the mission for everyone. */
+const leads = () => net.isHost;
+const inMission = () => state === 'flight' || state === 'down';
+
+const SNAP_GAP = 0.1; // seconds between the host's reports in a fight
+const TANKER_MAX = 90; // seconds the squad waits for its slowest pilot
+/** Host: the other pilots flying this mission. */
+const present = new Set<number>();
+const pilots = () => 1 + present.size;
+/** Host: bandits of this wave waiting for room in the sky. */
+let reserve = '';
+let stage: Stage | null = null; // host: where the mission is
+let stageNo = 0; // the last one sent (host) or entered (others)
+let wanted: Stage | null = null; // others: to enter as soon as we're flying
+let news: unknown[][] = []; // host: things that happened since the last report
+let snapT = 0;
+let balanceT = 0;
+let heardHost = 0; // when the host last reported
+let hailed = 0;
+/** At the tanker: finished and waiting, how long it's been, and (host) who else is done. */
+let topped = false;
+let tankerT = 0;
+const ready = new Set<number>();
+const hits = new HitReport();
+let mateGuns: Guns | null = null;
+
+function resetSquad() {
+  present.clear();
+  ready.clear();
+  hits.clear();
+  reserve = '';
+  stage = wanted = null;
+  news = [];
+  snapT = balanceT = 0;
+  topped = false;
+  stageNo = 0;
+  heardHost = performance.now();
+  mateGuns?.clear();
+}
+
+/** Tell the host we're flying, and ask where the mission is. */
+function hail() {
+  hailed = performance.now();
+  net.send({ t: 'hail' }, net.host);
+}
+
+/** Host: the mission moved on. */
+function setStage(place?: BossPlace) {
+  if (!leads()) return;
+  stage = { t: 'stage', n: ++stageNo, phase, leg, at: player.pos.toArray().map(Math.round), h: player.heading, boss: place };
+  net.send(stage);
+}
+
+/** Show a message on every pilot's screen. `kind` 1: wave cleared, 2: the same with a chime, 3: a new wave. */
+function tell(text: string, seconds = 2.2, kind = 0) {
+  flash(text, seconds);
+  if (leads()) news.push(['call', text, seconds, kind]);
+}
+
+/** Jets a bandit could go after. */
+function hunted() {
+  const jets: Jet[] = state === 'flight' ? [player] : [];
+  for (const w of wingmen.list) if (w.flying) jets.push(w);
+  return jets;
+}
+
+/** Whom the next bandit goes for: whoever has the fewest on their tail. */
+function nextPrey(): Jet {
+  if (!leads()) return player;
+  let best: Jet = player;
+  let least = Infinity;
+  for (const jet of hunted()) {
+    const n = enemies.list.filter((e) => e.alive && e.prey === jet).length;
+    if (n < least) {
+      least = n;
+      best = jet;
+    }
+  }
+  return best;
+}
+
+function nearestJet(to: THREE.Vector3): Jet {
+  let best: Jet = player;
+  let least = Infinity;
+  for (const jet of hunted()) {
+    const d = jet.pos.distanceToSquared(to);
+    if (d < least) {
+      least = d;
+      best = jet;
+    }
+  }
+  return best;
+}
+
+/** Bandits for this many pilots; those the sky has no room for come in later. */
+function sendWave(kinds: string) {
+  const all = crowd(kinds, pilots());
+  const room = MAX_BANDITS - enemies.aliveCount;
+  reserve = all.slice(room);
+  enemies.spawnWave(all.slice(0, room), nextPrey, wave + level.rank);
+}
+
+/** Host, every frame of a fight: reinforcements, and bandits spread evenly over the squad. */
+function runFight(dt: number) {
+  if (reserve && enemies.aliveCount <= MAX_BANDITS - 4) {
+    enemies.spawnWave(reserve.slice(0, 4), nextPrey, wave + level.rank);
+    reserve = reserve.slice(4);
+  }
+  balanceT += dt;
+  if (balanceT < 1) return;
+  balanceT = 0;
+  const jets = hunted();
+  if (!jets.length) return;
+  const chasing = new Map<Jet, Enemy[]>(jets.map((j) => [j, []]));
+  for (const e of enemies.list) {
+    if (!e.alive) continue;
+    if (!chasing.has(e.prey)) e.prey = nextPrey();
+    chasing.get(e.prey)!.push(e);
+  }
+  for (;;) {
+    const sorted = [...chasing].sort((a, b) => a[1].length - b[1].length);
+    const [most, least] = [sorted[sorted.length - 1], sorted[0]];
+    if (most[1].length <= least[1].length + 1) break;
+    const e = most[1].pop()!;
+    e.prey = least[0];
+    least[1].push(e);
+  }
+}
+
+/** Host: the state of the fight, for everyone. */
+function report(dt: number) {
+  const fight = phase === 'leg' || phase === 'boss';
+  snapT += dt;
+  if (snapT < (fight ? SNAP_GAP : 1) || !net.online) return; // cut off: keep the news for later
+  snapT = 0;
+  net.send({
+    t: 'snap', at: Math.round(performance.now()), n: stageNo, w: [leg, legWave, wave, score],
+    b: fight ? enemies.report() : [], s: boss.alive ? boss.report() : 0,
+    e: news.splice(0, 25), // the relay takes 4 KB at most; the rest can wait a moment
+  });
+}
+
+/** Host: a message from another pilot. Says whether it was dealt with. */
+function hearPilot(from: number, m: Msg) {
+  if (m.t === 'hail') {
+    if (!inMission() || !stage) return true;
+    present.add(from);
+    net.send({ ...stage, at: player.pos.toArray().map(Math.round), h: player.heading, join: true }, from);
+  } else if (m.t === 'out') present.delete(from);
+  else if (m.t === 'ready') ready.add(from);
+  else if (m.t === 'bonus') score += THREE.MathUtils.clamp(Math.round(Number(m.n)) || 0, 0, 10000);
+  else if (m.t === 'hits' && inMission()) {
+    for (const h of Array.isArray(m.h) ? m.h : []) {
+      if (!numbers(h, 3)) continue;
+      const [id, damage, points] = h;
+      if (damage <= 0) continue;
+      if (id === 0) {
+        damageBoss(Math.min(damage, 100));
+        continue;
+      }
+      const e = enemies.find(id);
+      if (!e) continue; // someone else got it first
+      e.flash = 0.12;
+      if ((e.hp -= damage) <= 0) destroyEnemy(e, [100, 150].includes(points) ? worth(e, points) : 0, from);
+    }
+    for (const id of Array.isArray(m.d) ? m.d : []) {
+      const e = enemies.find(Number(id));
+      if (!e || e.flares <= 0) continue;
+      e.flares--;
+      missiles.flaresFrom(e);
+    }
+  } else return false;
+  return true;
+}
+
+/** Others: a message from the host. Says whether it was dealt with. */
+function hearHost(m: Msg) {
+  if (m.t === 'stage') {
+    if (inMission() && numbers(m.at, 3) && Number.isFinite(m.h) && m.n !== stageNo) wanted = m as Stage;
+  } else if (m.t === 'over') {
+    if (inMission()) gameOver();
+  } else if (m.t === 'snap') {
+    if (!inMission()) return true;
+    heardHost = performance.now();
+    if (m.n !== stageNo) {
+      if (!wanted && heardHost - hailed > 1000) hail(); // we missed something
+      return true;
+    }
+    if (numbers(m.w, 4)) [leg, legWave, wave, score] = m.w;
+    for (const e of Array.isArray(m.e) ? m.e : []) if (Array.isArray(e)) happened(e);
+    if (phase !== 'leg' && phase !== 'boss') return true;
+    if (Number.isFinite(m.at) && Array.isArray(m.b)) enemies.hear(m.at as number, m.b);
+    boss.hear(m.s);
+  } else return false;
+  return true;
+}
+
+/** Others: one piece of the host's news. */
+function happened(e: unknown[]) {
+  if (e[0] === 'call' && typeof e[1] === 'string') {
+    flash(e[1].slice(0, 80), Number(e[2]) || 2);
+    if (e[3] === 1 || e[3] === 2) me.waveCleared();
+    if (e[3] === 2) sound.success();
+    if (e[3] === 3) sound.waveStart();
+  } else if (e[0] === 'kill') {
+    const mine = e[2] === me.seat;
+    if (mine) me.kills++;
+    const bandit = enemies.find(Number(e[1]));
+    if (bandit) blowUp(bandit, mine ? Number(e[3]) || 0 : 0, mine);
+  } else if (e[0] === 'shoot' && numbers(e.slice(1), 8)) {
+    const [seat, x, y, z, dx, dy, dz, speed] = e.slice(1) as number[];
+    const mate = seat === me.seat ? null : wingmen.get(seat);
+    if (mate === undefined) return;
+    missiles.incoming(new THREE.Vector3(x, y, z), new THREE.Vector3(dx, dy, dz), speed, mate);
+    if (!mate) sound.launch();
+  } else if (e[0] === 'sunk' && boss.alive) sinkBoss(Number(e[1]) || 0);
+}
+
+/** Others: go where the mission is, once we're flying and the screen isn't mid-cut. */
+function followStage() {
+  if (!wanted || state !== 'flight' || busy()) return;
+  const s = wanted;
+  wanted = null;
+  const enter = () => {
+    stageNo = s.n;
+    if (s.phase === 'tanker') return startRefuel();
+    if (s.phase === 'approach') return startApproach();
+    const fromTanker = phase === 'tanker';
+    if (fromTanker) endRefuel();
+    leg = Number(s.leg) || 0;
+    if (fromTanker || (s.join && player.pos.distanceTo(toBandit.fromArray(s.at)) > 2500)) formUp(s);
+    if (s.phase === 'boss' && s.boss) copyBoss(s.boss);
+  };
+  const cuts = s.phase === 'tanker' || s.phase === 'approach' || phase === 'tanker';
+  if (cuts) cut(enter);
+  else enter();
+}
+
+/** Line up beside the host, clear of the ground ahead. */
+function formUp(s: Stage) {
+  const side = Math.ceil(me.seat / 2) * (me.seat % 2 ? 70 : -70);
+  const at = new THREE.Vector3(s.at[0] + Math.cos(s.h) * side + Math.sin(s.h) * 60, s.at[1], s.at[2] - Math.sin(s.h) * side + Math.cos(s.h) * 60);
+  for (let d = 0; d <= 1500; d += 150) at.y = Math.max(at.y, terrain.ground(at.x - Math.sin(s.h) * d, at.z - Math.cos(s.h) * d) + 200);
+  player.setPose(at, s.h, 0, 0, 210);
+  terrain.update(player.pos, Infinity);
+  me.shield = Math.max(me.shield, RESPAWN_SHIELD);
+}
+
+/** Every frame of a squad's mission. */
+function runSquad(dt: number) {
+  if (!net.active || !inMission()) return;
+  if (leads()) {
+    if (phase === 'leg' || phase === 'boss') runFight(dt);
+    report(dt);
+  } else {
+    followStage();
+    const m = hits.take(dt);
+    if (m) net.send(m, net.host);
+    if (performance.now() - heardHost > 3000 && phase !== 'approach' && messageAlpha <= 0) flash('WAITING FOR THE HOST', 1.5);
+  }
+  // Tracers from teammates' guns: a pool of their own, so ours never run dry.
+  mateGuns ??= Object.assign(new Guns(scene), { ground: groundAt });
+  for (const w of wingmen.list) {
+    w.gunT = Math.max(0, w.gunT - dt);
+    if (!w.visible || !w.firing || w.gunT > 0) continue;
+    w.gunT = 0.09;
+    mateGuns.tracer(w);
+  }
+  mateGuns.update(dt, false, player, [], () => {});
 }
 
 function clearCombat() {
+  reserve = '';
   enemies.clear();
   guns.clear();
   missiles.clear();
@@ -461,6 +752,9 @@ function startMission(pick: Loadout) {
   afterFn = null;
   phase = 'leg';
   state = 'flight';
+  resetSquad();
+  setStage();
+  if (follows()) hail();
   input.recenter();
   touchEl.classList.toggle('tilt', input.tilting);
   sound.play(mission.music);
@@ -469,34 +763,34 @@ function startMission(pick: Loadout) {
 }
 
 function updateLeg(dt: number) {
-  if (enemies.aliveCount > 0 || busy()) return;
+  if (enemies.aliveCount > 0 || reserve || busy()) return;
   const waves = mission.legs[leg];
   if (!waveCleared) {
     waveCleared = true;
     me.waveCleared();
     if (legWave >= waves.length) {
       if (leg < mission.legs.length - 1) {
-        flash('SKIES CLEAR · TANKER AHEAD', 3);
+        tell('SKIES CLEAR · TANKER AHEAD', 3, 1);
         later(2.6, () => cut(startRefuel));
       } else {
-        flash('SKIES CLEAR · TARGET AHEAD', 3);
+        tell('SKIES CLEAR · TARGET AHEAD', 3, 1);
         later(1.8, startBoss);
       }
       return;
     }
-    flash('WAVE CLEAR');
+    tell('WAVE CLEAR', 2.2, 2);
     sound.success();
     nextWaveIn = 2.5;
   }
   nextWaveIn -= dt;
   if (nextWaveIn <= 0) {
     wave++;
-    enemies.spawnWave(waves[legWave], player, wave + level.rank);
+    sendWave(waves[legWave]);
     legWave++;
     waveCleared = false;
     // Name the most dangerous kind in the wave.
     const special = (['A', 'H', 'D'] as Kind[]).find((k) => waves[legWave - 1].includes(k));
-    flash(`WAVE ${legWave} OF ${waves.length}${special ? ` · ${TYPES[special].name}` : ''}`);
+    tell(`WAVE ${legWave} OF ${waves.length}${special ? ` · ${TYPES[special].name}` : ''}`, 2.2, 3);
     sound.waveStart();
   }
 }
@@ -513,6 +807,10 @@ function startRefuel() {
   refuel.begin(player, high + 350);
   terrain.update(player.pos, Infinity);
   flash('JOIN THE TANKER', 2.5);
+  topped = false;
+  tankerT = 0;
+  ready.clear();
+  setStage();
 }
 
 function updateRefuel(dt: number) {
@@ -522,16 +820,29 @@ function updateRefuel(dt: number) {
     sound.clunk();
     if (refuel.contact) buzzPhone(40);
   }
+  tankerT += dt;
   if (busy()) return;
+  if (topped) {
+    refuel.timeLeft = Math.max(0, refuel.timeLeft);
+    if (leads() && ([...present].every((seat) => ready.has(seat)) || tankerT > TANKER_MAX)) later(1.8, () => cut(endRefuel));
+    else if (messageAlpha <= 0) flash('WAITING FOR THE SQUAD', 2);
+    return;
+  }
+  /** Solo: on with the mission. In a squad: when everyone's done. */
+  const done = () => {
+    if (!net.active) return later(1.8, () => cut(endRefuel));
+    topped = true;
+    if (follows()) net.send({ t: 'ready' }, net.host);
+  };
   if (me.fuel >= 100) {
     refueled = true;
     sound.success();
     me.rearm();
     flash(`FUEL AND MISSILES LOADED  +${award(REFUEL_BONUS)}`, 2.5);
-    later(1.8, () => cut(endRefuel));
+    done();
   } else if (refuel.timeLeft <= 0) {
     flash('TANKER LEAVING · PRESS ON', 2.5);
-    later(1.8, () => cut(endRefuel));
+    done();
   }
 }
 
@@ -546,6 +857,7 @@ function endRefuel() {
   nextWaveIn = 2;
   me.legStart();
   flash(`LEG ${leg + 1}`);
+  setStage();
 }
 
 /** Points ahead of the jet to try for the target, nearest the nose first. */
@@ -558,13 +870,21 @@ function* spotsAhead(dists: number[]) {
   }
 }
 
+/** Ground changed for the target: x, z, radius and, for land, height. */
+let reshaped: number[] | null = null;
+function reshape(g: number[]) {
+  reshaped = g;
+  if (g.length === 4) terrain.addPad(g[0], g[1], g[2], g[3]);
+  else terrain.addClearing(g[0], g[1], g[2]);
+}
+
 /** Open water ahead for a ship; carves a bay if there's none. */
 function findWater(): [number, number, number] {
   for (const [x, z] of spotsAhead([5200, 4400, 6000, 3600])) {
     if (terrain.field.isOpenWater(x, z, 500)) return [x, 0, z];
   }
   const [x, z] = spotsAhead([5200]).next().value!;
-  terrain.addClearing(x, z, 1700);
+  reshape([x, z, 1700]);
   return [x, 0, z];
 }
 
@@ -587,7 +907,7 @@ function findLand(size: number): [number, number, number] {
       best = [x, THREE.MathUtils.clamp(h, 16, 130), z];
     }
   }
-  terrain.addPad(best![0], best![2], size, best![1]);
+  reshape([best![0], best![2], size, best![1]]);
   return best!;
 }
 
@@ -596,32 +916,61 @@ function startBoss() {
   sound.play('boss');
   const kind = mission.boss;
   let at: [number, number, number];
+  reshaped = null;
   if (kind === 'ship') at = findWater();
   else if (kind === 'jet') {
     const [x, z] = spotsAhead([4200]).next().value!;
     at = [x, Math.max(1000, terrain.ground(x, z) + 350), z];
   } else at = findLand(kind === 'airbase' ? 800 : 320);
-  boss.spawn(kind, player, Math.round(mission.bossHp * level.bossHp), ...at);
+  boss.spawn(kind, player, Math.round(mission.bossHp * level.bossHp * pilots()), ...at);
   targets = enemies.list.concat(boss.e);
   wave++;
-  enemies.spawnWave(mission.escorts, player, wave + level.rank);
+  sendWave(mission.escorts);
+  flash(`${boss.type.name} AHEAD · ${boss.type.orders}`, 3);
+  setStage({ kind, hp: boss.maxHp, at, heading: boss.heading, ground: reshaped, sunk: false });
+}
+
+/** Others: put the host's target in the same place. */
+function copyBoss(b: BossPlace) {
+  phase = 'boss';
+  if (b.ground && (numbers(b.ground, 3) || numbers(b.ground, 4))) reshape(b.ground);
+  if (b.sunk) {
+    bossSunk = true;
+    return;
+  }
+  if (!numbers(b.at, 3) || !Number.isFinite(b.heading) || !(b.hp > 0)) return;
+  sound.play('boss');
+  boss.spawn(mission.boss, player, b.hp, b.at[0], b.at[1], b.at[2], b.heading);
+  targets = enemies.list.concat(boss.e);
   flash(`${boss.type.name} AHEAD · ${boss.type.orders}`, 3);
 }
 
 /** The airbase puts up another fighter, if the sky isn't already full. */
 function scramble(from: THREE.Vector3, dir: THREE.Vector3) {
-  if (state !== 'flight' || enemies.aliveCount >= 5) return;
-  enemies.launch(Math.random() < 0.6 ? 'F' : 'D', from, dir, wave + level.rank);
+  if (!(state === 'flight' || (leads() && state === 'down')) || enemies.aliveCount >= crowded(pilots())) return;
+  enemies.launch(Math.random() < 0.6 ? 'F' : 'D', from, dir, wave + level.rank, nextPrey());
 }
 
 function damageBoss(amount: number) {
   if (!boss.alive) return;
   boss.e.hp -= amount;
   boss.e.flash = 0.15;
+  if (follows()) {
+    hits.add(0, amount, 0);
+    boss.e.hp = Math.max(0.5, boss.e.hp); // only the host sinks it
+    return;
+  }
   if (boss.e.hp > 0) return;
+  const won = award(BOSS_BONUS);
+  sinkBoss(won);
+  if (stage?.boss) stage.boss.sunk = true;
+  if (leads()) news.push(['sunk', won]);
+  later(5, () => cut(startApproach));
+}
+
+function sinkBoss(won: number) {
   boss.destroy();
   bossSunk = true;
-  const won = award(BOSS_BONUS);
   shake = Math.max(shake, 1.5);
   glare = 0.35;
   sound.explosion(0, true);
@@ -631,13 +980,13 @@ function damageBoss(amount: number) {
   fx.explode(boss.e.pos, boss.e.dir, 2.4);
   if (lock.target === boss.e) lock.reset();
   flash(`TARGET DESTROYED  +${won}`, 3.5);
-  later(5, () => cut(startApproach));
 }
 
 function startApproach() {
   clearCombat();
   boss.hide();
   targets = enemies.list;
+  const first = phase !== 'approach'; // not another go
   phase = 'approach';
   sound.play('calm');
   approach.begin(player);
@@ -646,6 +995,7 @@ function startApproach() {
   terrain.addClearing(mid.x, mid.z, 2400);
   terrain.update(player.pos, Infinity);
   flash('LAND ON THE CARRIER', 3);
+  if (first) setStage();
 }
 
 function updateApproach(dt: number) {
@@ -724,6 +1074,7 @@ const pay = (points: number) => Math.round(points * level.score);
 function award(points: number) {
   const p = pay(points);
   score += p;
+  if (follows() && p) net.send({ t: 'bonus', n: p }, net.host);
   return p;
 }
 
@@ -731,16 +1082,30 @@ function popup(at: THREE.Vector3, points: number) {
   if (points > 0) popups.push({ pos: at.clone(), text: `+${points}`, age: 0 });
 }
 
-function destroyEnemy(e: Enemy, points: number) {
+/** A bandit is done for. `by` is the seat that got it. */
+function destroyEnemy(e: Enemy, points: number, by = me.seat) {
+  if (follows()) {
+    // Show it at once; the host adds the kill and the points.
+    enemies.ghost(e);
+    blowUp(e, pay(points), true);
+    return;
+  }
+  const mine = by === me.seat;
+  const won = award(points);
+  if (mine) me.kills++;
+  if (leads()) news.push(['kill', e.id, by, won]);
+  blowUp(e, mine ? won : 0, mine);
+}
+
+function blowUp(e: Enemy, points: number, mine: boolean) {
   e.alive = false;
   e.mesh.visible = false;
   const dist = e.pos.distanceTo(player.pos);
   fx.explode(e.pos, e.dir.clone().multiplyScalar(e.speed));
   sound.explosion(dist);
-  popup(e.pos, award(points));
+  popup(e.pos, points);
   glare = Math.max(glare, Math.min(0.3, 90 / Math.max(100, dist) - 0.1));
-  me.kills++;
-  shake = Math.max(shake, 160 / Math.max(200, dist));
+  if (mine) shake = Math.max(shake, 160 / Math.max(200, dist));
   if (lock.target === e) lock.reset();
 }
 
@@ -753,7 +1118,10 @@ function onGunHit(e: Enemy, at: THREE.Vector3) {
   fx.spark(at);
   sound.hit();
   if (e.boss) damageBoss(GUN_DAMAGE);
-  else if ((e.hp -= GUN_DAMAGE) <= 0) destroyEnemy(e, worth(e, 100));
+  else {
+    if (follows()) hits.add(e.id, GUN_DAMAGE, 100);
+    if ((e.hp -= GUN_DAMAGE) <= 0) destroyEnemy(e, worth(e, 100));
+  }
 }
 
 function damagePlayer(amount: number) {
@@ -802,8 +1170,9 @@ function respawn() {
   player.pitch = 0;
   player.roll = 0;
   // Give the pilot room: nobody parked right on their nose.
+  // (In a squad they may be busy with someone else: the shield has to do.)
   for (const e of enemies.list) {
-    if (e.alive && e.pos.distanceTo(player.pos) < 1500) {
+    if (!net.active && e.alive && e.pos.distanceTo(player.pos) < 1500) {
       e.pos.addScaledVector(player.fwd, 2500);
       e.dir.subVectors(player.pos, e.pos).normalize();
       e.fireCooldown = 5 + Math.random() * 4;
@@ -815,6 +1184,10 @@ function respawn() {
 }
 
 function gameOver() {
+  if (leads()) net.send({ t: 'over' });
+  else if (follows()) net.send({ t: 'out' }, net.host);
+  sendPose(0, false);
+  wingmen.clear();
   state = 'over';
   player.pullUp = MENU_PULL_UP;
   clearCombat();
@@ -833,6 +1206,7 @@ function gameOver() {
 const missileEvents = {
   hitEnemy: (e: Enemy) => {
     hitMarker = 0.35;
+    if (follows() && !e.boss) hits.add(e.id, MISSILE_HIT, 150);
     if (e.boss) {
       fx.explode(e.pos.clone().setY(e.pos.y + 8), e.dir);
       sound.explosion(e.pos.distanceTo(player.pos));
@@ -845,6 +1219,7 @@ const missileEvents = {
     }
   },
   decoyed: (e: Enemy) => {
+    if (follows()) hits.decoy(e.id);
     missiles.flaresFrom(e);
     sound.flare();
     flash('DECOYED · FIRE AGAIN', 1.4);
@@ -857,10 +1232,15 @@ const missileEvents = {
 };
 
 function enemyTryFire(e: Enemy, dir?: THREE.Vector3) {
-  if (state !== 'flight' || me.shield > 0) return false;
-  if (missiles.activeEnemyMissiles() >= Math.max(1, Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2)) + level.missiles)) return false;
-  if (!missiles.fireEnemy(e, dir)) return false;
-  sound.launch();
+  const mate = e.prey === player ? null : (e.prey as Wingman);
+  if (mate ? !mate.flying || mate.shielded : state !== 'flight' || me.shield > 0) return false;
+  const most = Math.max(1, Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2)) + level.missiles);
+  if (missiles.activeEnemyMissiles() >= most * pilots()) return false;
+  if (leads() && missiles.chasers(mate) >= 2) return false;
+  const m = mate ? missiles.incoming(toBandit.copy(e.pos).addScaledVector(dir ?? e.dir, 10), dir ?? e.dir, e.speed, mate) : missiles.fireEnemy(e, dir);
+  if (!m) return false;
+  if (leads() && net.online) news.push(['shoot', mate?.seat ?? me.seat, ...m.pos.toArray().map(Math.round), ...m.dir.toArray().map((n) => Math.round(n * 1000) / 1000), Math.round(m.speed)]);
+  if (!mate) sound.launch();
   return true;
 }
 
@@ -1101,6 +1481,8 @@ function quit() {
 }
 /** Clear away whatever mission is being flown. */
 function leaveFlight() {
+  if (follows() && inMission()) net.send({ t: 'out' }, net.host);
+  resetSquad();
   sendPose(0, false);
   wingmen.clear();
   pauseEl.hidden = true;
@@ -1200,8 +1582,16 @@ function frame(now: number) {
     }
 
     if (combat) {
-      enemies.update(dt, player, wave + level.rank, enemyTryFire);
-      if (phase === 'boss') boss.update(dt, player, enemyTryFire, seabed, scramble);
+      if (follows()) {
+        enemies.follow(dt);
+        if (phase === 'boss') boss.follow(dt, seabed);
+      } else {
+        enemies.update(dt, wave + level.rank, enemyTryFire);
+        if (phase === 'boss') {
+          boss.e.prey = leads() ? nearestJet(boss.e.pos) : player;
+          boss.update(dt, boss.e.prey, enemyTryFire, seabed, scramble);
+        }
+      }
     }
 
     if (flying && combat) {
@@ -1215,6 +1605,7 @@ function frame(now: number) {
       if (wantMissile) {
         if (me.missiles > 0) {
           missiles.firePlayer(player, lock.locked ? lock.target : null, me.missileSide);
+          if (net.active) net.send({ t: 'fire', k: LOADOUTS.indexOf(me.loadout), s: me.missileSide, id: lock.locked ? lock.target!.id : -1 });
           me.missileSide = -me.missileSide;
           me.missiles--;
           sound.launch();
@@ -1228,6 +1619,7 @@ function frame(now: number) {
       if (wantFlare) {
         if (me.flares > 0) {
           missiles.dropFlares(player);
+          if (net.active) net.send({ t: 'flares' });
           me.flares--;
           sound.flare();
           mirrorAge = 0;
@@ -1251,6 +1643,7 @@ function frame(now: number) {
           shake = Math.max(shake, 0.4);
         }
         if (e.alive && me.shield <= 0 && e.pos.distanceToSquared(player.pos) < 24 * 24) {
+          if (follows()) hits.add(e.id, 999, 0);
           destroyEnemy(e, 0);
           damagePlayer(COLLISION_DAMAGE);
         }
@@ -1301,7 +1694,9 @@ function frame(now: number) {
       }
     }
 
-    if (state === 'flight' && phase === 'leg') updateLeg(dt);
+    // The host's waves keep coming while the host is down.
+    if ((state === 'flight' || (leads() && state === 'down')) && phase === 'leg' && !follows()) updateLeg(dt);
+    runSquad(dt);
   }
 
   // Fades for scene cuts.
@@ -1321,7 +1716,7 @@ function frame(now: number) {
 
   const combatHud = state === 'flight' && (phase === 'leg' || phase === 'boss');
   sendPose(dt, combatHud);
-  wingmen.update(combatHud);
+  wingmen.update(inMission() && (phase === 'leg' || phase === 'boss'));
   me.shield = Math.max(0, me.shield - dt);
   damageFlash = Math.max(0, damageFlash - dt);
   const threats = combatHud ? missiles.threats() : [];
@@ -1409,7 +1804,7 @@ function frame(now: number) {
     for (const e of enemies.list) if (e.alive) bandits++;
     const status = phase === 'boss'
       ? (boss.alive ? `TARGET: ${boss.type.name}  ·  BANDITS ${bandits}` : 'TARGET DESTROYED')
-      : `LEG ${leg + 1}  ·  WAVE ${legWave}/${mission.legs[leg].length}  ·  BANDITS ${bandits}`;
+      : `LEG ${leg + 1}  ·  WAVE ${legWave}/${mission.legs[leg]?.length ?? 0}  ·  BANDITS ${bandits + reserve.length}`;
     hud.draw({
       player, enemies: targets, camera, score, status, message, messageAlpha, firing: input.fire, hitMarker,
       lockTarget: lock.target,
@@ -1482,7 +1877,12 @@ if (import.meta.env.DEV) {
     settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (me.armor = a),
     setFuel: (f: number) => (me.fuel = f),
-    killAll: () => enemies.list.forEach((e) => e.alive && destroyEnemy(e, worth(e, 100))),
+    killAll: () => enemies.list.forEach((e) => {
+      if (!e.alive) return;
+      if (follows()) hits.add(e.id, 99, 100);
+      destroyEnemy(e, worth(e, 100));
+    }),
+    squad: () => ({ present: [...present], reserve, stageNo, wanted, topped, ready: [...ready], prey: enemies.list.filter((e) => e.alive).map((e) => (e.prey === player ? me.seat : (e.prey as Wingman)?.seat)) }),
     hitBoss: (n: number) => damageBoss(n),
     start: (i = 1, m = missionIndex, d: DifficultyName = settings.difficulty) => {
       settings.difficulty = d;
