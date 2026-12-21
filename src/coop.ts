@@ -29,8 +29,12 @@ export interface Stage extends Msg {
   /** Where the host is, to form up on, and its heading. */
   at: number[];
   h: number;
-  /** For a pilot joining the mission under way. */
+  /** For a pilot joining the mission under way, or back after a reload: the jets and kills they have. */
   join?: boolean;
+  lives?: number;
+  kills?: number;
+  /** ...who waits for the squad to finish at the tanker or the carrier. */
+  bench?: boolean;
   boss?: BossPlace;
 }
 
@@ -43,6 +47,24 @@ export interface BossPlace {
   ground: number[] | null;
   sunk: boolean;
 }
+
+/** What the host keeps about each pilot in the mission, itself included. */
+export interface Crew {
+  seat: number;
+  /** `wait`: joined during refuelling or landing. `out`: no jets left, or not in the mission. */
+  status: 'fly' | 'wait' | 'out';
+  lives: number;
+  kills: number;
+  lost: number;
+  late: boolean;
+  /** At the tanker: finished. */
+  ready: boolean;
+  /** On the carrier: the landing's grade. */
+  grade: string;
+}
+
+export const newCrew = (seat: number, lives: number, late = false): Crew =>
+  ({ seat, status: 'fly', lives, kills: 0, lost: 0, late, ready: false, grade: '' });
 
 /** One hit report: bandit id (0 = the big target), damage, points before scaling. */
 type Hit = [number, number, number];

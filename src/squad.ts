@@ -16,6 +16,8 @@ export interface SquadGame {
   /** Back to the title screen. */
   back(): void;
   click(): void;
+  /** How a pilot is doing in the mission, for the menu's list. Empty if unknown. */
+  status(seat: number): string;
 }
 
 const el = (tag: string, text: string, className = '') => {
@@ -27,6 +29,9 @@ const el = (tag: string, text: string, className = '') => {
 
 /** The "Fly together" screen: create or join a squad, then wait for the host's Start. */
 export class Lobby {
+  /** The seat whose Remove button was pressed once. */
+  private armed = -1;
+
   readonly root = $('squad');
   private page: 'start' | 'join' | 'room' = 'start';
   private mission = 0;
@@ -55,6 +60,14 @@ export class Lobby {
       this.show('start');
     });
     press('sq-start', () => this.start());
+    // The host's own controls, here and in the menu during a mission.
+    for (const b of document.querySelectorAll<HTMLElement>('.door')) {
+      b.addEventListener('pointerup', (e) => e.stopPropagation());
+      b.addEventListener('click', () => {
+        game.click();
+        net.send({ t: net.closed ? 'open' : 'close' });
+      });
+    }
     $('sq-join').addEventListener('submit', (e) => {
       e.preventDefault();
       const code = $<HTMLInputElement>('sq-input').value.replace(/\D/g, '');
@@ -133,19 +146,20 @@ export class Lobby {
     $('sq-join').hidden = this.page !== 'join';
     $('sq-room').hidden = this.page !== 'room';
     for (const b of this.root.querySelectorAll<HTMLButtonElement>('.ask')) b.disabled = this.busy;
+    for (const b of document.querySelectorAll<HTMLElement>('.door')) {
+      b.hidden = !net.isHost;
+      b.textContent = net.closed ? 'OPEN TO NEW PILOTS' : 'CLOSE TO NEW PILOTS';
+    }
+    const crew = $('crew');
+    crew.hidden = !net.active;
+    crew.replaceChildren(...[...net.roster.keys()].sort().map((seat) => this.pilot(seat, true)));
     if (this.page !== 'room' || !net.me) return;
 
     const host = net.isHost;
     $('sq-code').textContent = net.me.code;
     $('sq-roster').replaceChildren(...Array.from({ length: MAX_SEATS }, (_, seat) => {
-      const here = net.roster.get(seat);
-      if (here === undefined) return el('li', 'open seat', 'open');
-      const tags = [seat === net.seat && 'you', seat === net.host && 'host', !(seat === net.seat ? net.online : here) && 'offline'].filter(Boolean);
-      const li = el('li', '');
-      const name = el('b', CALL_SIGNS[seat]);
-      name.style.color = COLORS[seat];
-      li.append(name, el('span', tags.join(' · ')));
-      return li;
+      if (!net.roster.has(seat)) return el('li', net.closed ? 'closed' : 'open seat', 'open');
+      return this.pilot(seat, false);
     }));
 
     const ready = host || this.known;
@@ -169,6 +183,30 @@ export class Lobby {
     $('sq-wait').textContent = !net.online ? 'Connecting…'
       : host ? (this.others() ? 'Start when everyone is in. Others can still join later.' : 'Waiting for your wingmen…')
         : this.flying ? 'The mission is under way.' : 'Pick your missiles. The host starts the mission.';
+  }
+
+  /** One line of a pilot list, with the host's Remove button. */
+  private pilot(seat: number, flying: boolean) {
+    const { net } = this;
+    const mine = seat === net.seat;
+    const tags = [mine && 'you', seat === net.host && 'host', !(mine ? net.online : net.roster.get(seat)) && 'offline', flying && this.game.status(seat)].filter(Boolean);
+    const li = el('li', '');
+    const name = el('b', CALL_SIGNS[seat]);
+    name.style.color = COLORS[seat];
+    li.append(name, el('span', tags.join(' · ')));
+    if (net.isHost && !mine) {
+      const b = el('button', this.armed === seat ? 'SURE?' : 'REMOVE', 'kick');
+      b.setAttribute('aria-label', `Remove ${CALL_SIGNS[seat]}`);
+      b.addEventListener('pointerup', (e) => e.stopPropagation());
+      b.addEventListener('click', () => {
+        this.game.click();
+        if (this.armed === seat) net.send({ t: 'remove', seat });
+        this.armed = this.armed === seat ? -1 : seat;
+        this.draw();
+      });
+      li.append(b);
+    }
+    return li;
   }
 
   private others() {

@@ -84,7 +84,7 @@
       <div>
         <p class="tag">Read this code to your wingmen</p>
         <p id="sq-code"></p>
-        <ol id="sq-roster" aria-label="Pilots"></ol>
+        <ol id="sq-roster" class="crew" aria-label="Pilots"></ol>
       </div>
       <div>
         <p class="tag" id="sq-mission"></p>
@@ -97,6 +97,7 @@
         <p id="sq-wait" role="status"></p>
         <div class="pills">
           <button class="pill go" id="sq-start">START</button>
+          <button class="pill door" hidden>CLOSE TO NEW PILOTS</button>
           <button class="pill" id="sq-leave">LEAVE</button>
         </div>
       </div>
@@ -123,9 +124,11 @@
   <div id="pause" class="overlay" hidden>
     <h2 id="pause-title">PAUSED</h2>
     <p class="start">TAP TO RESUME</p>
+    <ol id="crew" class="crew" aria-label="Pilots" hidden></ol>
     <div class="pills">
       <button class="pill settings-btn">SETTINGS</button>
       <button class="pill sound-btn">SOUND: ON</button>
+      <button class="pill door" hidden>CLOSE TO NEW PILOTS</button>
       <button class="pill" id="btn-quit">QUIT</button>
     </div>
   </div>
@@ -170,6 +173,7 @@
   <div id="scores" class="overlay panel" hidden>
     <h2>BEST RUNS</h2>
     <ol class="runs"></ol>
+    <p class="tag" id="squad-best"></p>
     <button class="pill close">DONE</button>
   </div>
 

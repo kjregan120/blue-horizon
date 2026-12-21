@@ -3,7 +3,7 @@
 **Goal:** up to 8 pilots fly a mission together from their own devices.
 **Connecting:** the same way as two-player chess (`chess-ai/js/friend.js`): one pilot creates a game and reads out a 5-digit code, the others type it in.
 **Server:** Zero Sparse (`hosting-api`), a new `squads.go` beside `rooms.go`.
-**Status:** plan only, nothing built. Written 2026-12-20.
+**Status:** steps S1–S5 built and tested locally (2026-12-20). Next: S6, deploying the server. Written 2026-12-20.
 
 ---
 

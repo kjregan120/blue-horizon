@@ -131,6 +131,23 @@ export class Hud {
     ctx.restore();
   }
 
+  /** Out of the fight: whom we're watching, and how the mission goes. */
+  drawWatch(s: { name: string; color: string; status: string; score: number; hint: string; message: string; messageAlpha: number }) {
+    const u = this.begin();
+    const { ctx, w, h } = this;
+    this.corner(s.score, u);
+    ctx.font = `${Math.round(10 * u)}px ui-monospace, monospace`;
+    ctx.fillText(s.status, w - 14 * u - safeRight(), 36 * u + safeTop());
+    ctx.textAlign = 'center';
+    ctx.font = `bold ${Math.round(15 * u)}px ui-monospace, monospace`;
+    ctx.fillStyle = s.color;
+    ctx.fillText(s.name, w / 2, h - 44 * u);
+    ctx.fillStyle = '#d5ecff';
+    ctx.font = `${Math.round(10 * u)}px ui-monospace, monospace`;
+    ctx.fillText(s.hint, w / 2, h - 26 * u);
+    this.banner(s.message, s.messageAlpha, u);
+  }
+
   /** Just a centered message, for when the instruments are gone (shot down). */
   drawMessage(text: string, alpha: number) {
     const { ctx, w, h } = this;

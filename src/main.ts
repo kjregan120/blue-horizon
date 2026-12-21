@@ -16,14 +16,15 @@ import { Terrain } from './terrain';
 import { store } from './store';
 import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty';
 import { saveSettings, settings } from './settings';
-import { recordRun, topRuns } from './scores';
+import { recordRun, recordSquad, squadBest, topRuns } from './scores';
 import { Pilot, RESPAWN_SHIELD } from './pilot';
 import { Net, numbers, type Msg } from './net';
-import { HitReport, crowd, crowded, type BossPlace, type Stage } from './coop';
+import { HitReport, crowd, crowded, newCrew, type BossPlace, type Crew, type Stage } from './coop';
 import { Lobby } from './squad';
-import { CALL_SIGNS, Wingmen, poseOf, type Wingman } from './wingmen';
+import { CALL_SIGNS, COLORS, Wingmen, poseOf, type Wingman } from './wingmen';
 
-type GameState = 'title' | 'squad' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
+/** `watch`: in a squad with no jets left, or waiting to join in: riding along with a teammate. */
+type GameState = 'title' | 'squad' | 'loadout' | 'flight' | 'down' | 'watch' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
 type Phase = 'leg' | 'tanker' | 'boss' | 'approach';
 
@@ -257,7 +258,9 @@ function saveRun() {
 function showBest() {
   const top = topRuns()[0];
   bestEl.textContent = top ? `BEST ${top.score}` : '';
-  $('btn-scores').hidden = !top;
+  const together = squadBest();
+  $('squad-best').textContent = together ? `BEST WITH A SQUAD ${together}` : '';
+  $('btn-scores').hidden = !top && !together;
   listRuns();
 }
 showBest();
@@ -276,6 +279,11 @@ const overlayReady = (ms = 400) => performance.now() - overlayShownAt > ms;
 const lobby = new Lobby(net, {
   unlocked: () => unlocked,
   click: () => sound.ui(),
+  status: (seat) => {
+    const c = crew.get(seat);
+    if (!c) return '';
+    return c.status === 'out' ? 'out' : c.status === 'wait' ? 'waiting' : `${c.lives} ${c.lives === 1 ? 'jet' : 'jets'}`;
+  },
   back: () => {
     backToSolo();
     state = 'title';
@@ -320,11 +328,10 @@ net.onArrive = (seat) => {
   if (state === 'flight') flash(`${CALL_SIGNS[seat]} IS HERE`, 1.6);
 };
 net.onAway = (seat) => {
-  present.delete(seat);
   wingmen.lose(seat);
 };
 net.onGone = (seat) => {
-  present.delete(seat);
+  crew.delete(seat);
   wingmen.remove(seat);
   if (state === 'flight') flash(`${CALL_SIGNS[seat]} LEFT`, 1.6);
 };
@@ -335,11 +342,12 @@ net.onEnd = (why) => {
 };
 net.onMessage = (from, m) => {
   if (lobby.hear(from, m)) {
-    if (from === net.host && m.t === 'setup' && !m.flying && inMission() && phase !== 'approach') showSquad('The host stopped the mission.');
+    if (from === net.host && m.t === 'setup' && !m.flying && inMission()) showSquad('The host stopped the mission.');
     return;
   }
   if (net.isHost ? hearPilot(from, m) : from === net.host && hearHost(m)) return;
   const mate = wingmen.get(from);
+  if (document.hidden && (m.t === 'fire' || m.t === 'flares')) return; // they'd all fly at once when we look again
   if (m.t === 'fire' && mate?.visible) {
     const target = m.id === 0 ? boss.e : enemies.find(Number(m.id));
     missiles.fireAlly(mate, target ?? null, m.s === 1 ? 1 : -1, (LOADOUTS[Number(m.k)] ?? LOADOUTS[1]).spec);
@@ -382,13 +390,19 @@ function sendPose(dt: number, flying: boolean) {
 const follows = () => net.active && !net.isHost;
 /** In a squad, running the mission for everyone. */
 const leads = () => net.isHost;
-const inMission = () => state === 'flight' || state === 'down';
+const inMission = () => state === 'flight' || state === 'down' || state === 'watch';
+/** Host with the game in the background: the jet flies itself, shielded, and the fight goes on for the others. */
+const idle = () => leads() && document.hidden;
 
 const SNAP_GAP = 0.1; // seconds between the host's reports in a fight
 const TANKER_MAX = 90; // seconds the squad waits for its slowest pilot
-/** Host: the other pilots flying this mission. */
-const present = new Set<number>();
-const pilots = () => 1 + present.size;
+const LANDING_MAX = 120; // ...and for the last one to land
+/** Host: everyone in this mission. */
+const crew = new Map<number, Crew>();
+const here = (seat: number) => seat === net.seat || net.roster.get(seat) === true;
+/** Host: pilots with a jet to fly. */
+const flyers = () => [...crew.values()].filter((c) => c.status === 'fly' && here(c.seat));
+const pilots = () => Math.max(1, flyers().length);
 /** Host: bandits of this wave waiting for room in the sky. */
 let reserve = '';
 let stage: Stage | null = null; // host: where the mission is
@@ -399,18 +413,24 @@ let snapT = 0;
 let balanceT = 0;
 let heardHost = 0; // when the host last reported
 let hailed = 0;
-/** At the tanker: finished and waiting, how long it's been, and (host) who else is done. */
+/** At the tanker or on the carrier: finished, and waiting for the squad. */
 let topped = false;
-let tankerT = 0;
-const ready = new Set<number>();
+let phaseT = 0; // host: seconds at the tanker or landing
+let doneT = 0; // host: seconds since the last pilot landed, or fell
+let missionT = 0;
+let benched = false; // joined during refuelling or landing: waiting for the next fight
+let watching = -1; // seat of the teammate we ride along with
 const hits = new HitReport();
 let mateGuns: Guns | null = null;
 
 function resetSquad() {
-  present.clear();
-  ready.clear();
+  crew.clear();
   hits.clear();
   reserve = '';
+  benched = false;
+  watching = -1;
+  phaseT = doneT = missionT = 0;
+  touchEl.classList.remove('watch');
   stage = wanted = null;
   news = [];
   snapT = balanceT = 0;
@@ -420,15 +440,19 @@ function resetSquad() {
   mateGuns?.clear();
 }
 
-/** Tell the host we're flying, and ask where the mission is. */
-function hail() {
+/** Ask the host where the mission is. `fresh`: we're only just starting, not catching up. */
+function hail(fresh = false) {
   hailed = performance.now();
-  net.send({ t: 'hail' }, net.host);
+  net.send({ t: 'hail', fresh }, net.host);
 }
 
 /** Host: the mission moved on. */
 function setStage(place?: BossPlace) {
   if (!leads()) return;
+  phaseT = doneT = 0;
+  if (phase === 'leg' || phase === 'boss') {
+    for (const c of crew.values()) if (c.status === 'wait') c.status = 'fly';
+  }
   stage = { t: 'stage', n: ++stageNo, phase, leg, at: player.pos.toArray().map(Math.round), h: player.heading, boss: place };
   net.send(stage);
 }
@@ -441,7 +465,7 @@ function tell(text: string, seconds = 2.2, kind = 0) {
 
 /** Jets a bandit could go after. */
 function hunted() {
-  const jets: Jet[] = state === 'flight' ? [player] : [];
+  const jets: Jet[] = state === 'flight' && !idle() ? [player] : [];
   for (const w of wingmen.list) if (w.flying) jets.push(w);
   return jets;
 }
@@ -526,10 +550,25 @@ function report(dt: number) {
 function hearPilot(from: number, m: Msg) {
   if (m.t === 'hail') {
     if (!inMission() || !stage) return true;
-    present.add(from);
-    net.send({ ...stage, at: player.pos.toArray().map(Math.round), h: player.heading, join: true }, from);
-  } else if (m.t === 'out') present.delete(from);
-  else if (m.t === 'ready') ready.add(from);
+    const now = { ...stage, at: player.pos.toArray().map(Math.round), h: player.heading };
+    let c = crew.get(from);
+    if (c && !m.fresh) {
+      net.send(now, from);
+      return true;
+    }
+    // New, or back after a reload with the jets they had left.
+    if (!c) crew.set(from, (c = newCrew(from, level.lives, missionT > 10)));
+    const bench = phase === 'tanker' || phase === 'approach';
+    c.status = c.lives <= 0 ? 'out' : bench ? 'wait' : 'fly';
+    net.send({ ...now, join: true, lives: c.lives, kills: c.kills, bench }, from);
+  } else if (m.t === 'out') {
+    const c = crew.get(from);
+    if (c) c.status = 'out';
+  } else if (m.t === 'down') lostJet(from);
+  else if (m.t === 'ready') {
+    const c = crew.get(from);
+    if (c) c.ready = true;
+  } else if (m.t === 'landed') landed(from, String(m.grade));
   else if (m.t === 'bonus') score += THREE.MathUtils.clamp(Math.round(Number(m.n)) || 0, 0, 10000);
   else if (m.t === 'hits' && inMission()) {
     for (const h of Array.isArray(m.h) ? m.h : []) {
@@ -558,9 +597,14 @@ function hearPilot(from: number, m: Msg) {
 /** Others: a message from the host. Says whether it was dealt with. */
 function hearHost(m: Msg) {
   if (m.t === 'stage') {
-    if (inMission() && numbers(m.at, 3) && Number.isFinite(m.h) && m.n !== stageNo) wanted = m as Stage;
-  } else if (m.t === 'over') {
-    if (inMission()) gameOver();
+    if (!inMission() || !numbers(m.at, 3) || !Number.isFinite(m.h) || m.n === stageNo) return true;
+    wanted = m as Stage;
+    if (!wanted.join) return true;
+    me.lives = THREE.MathUtils.clamp(Math.round(Number(wanted.lives)) || 0, 0, 9);
+    me.kills = Math.max(0, Math.round(Number(wanted.kills)) || 0);
+    if (me.lives <= 0 || wanted.bench) startWatching(me.lives > 0);
+  } else if (m.t === 'results') {
+    if (inMission() && Array.isArray(m.crew)) showSquadResults(!!m.won, Number(m.score) || 0, m.crew as Crew[]);
   } else if (m.t === 'snap') {
     if (!inMission()) return true;
     heardHost = performance.now();
@@ -590,6 +634,7 @@ function happened(e: unknown[]) {
     const bandit = enemies.find(Number(e[1]));
     if (bandit) blowUp(bandit, mine ? Number(e[3]) || 0 : 0, mine);
   } else if (e[0] === 'shoot' && numbers(e.slice(1), 8)) {
+    if (document.hidden) return;
     const [seat, x, y, z, dx, dy, dz, speed] = e.slice(1) as number[];
     const mate = seat === me.seat ? null : wingmen.get(seat);
     if (mate === undefined) return;
@@ -600,7 +645,7 @@ function happened(e: unknown[]) {
 
 /** Others: go where the mission is, once we're flying and the screen isn't mid-cut. */
 function followStage() {
-  if (!wanted || state !== 'flight' || busy()) return;
+  if (!wanted || (state !== 'flight' && state !== 'watch') || busy()) return;
   const s = wanted;
   wanted = null;
   const enter = () => {
@@ -610,7 +655,15 @@ function followStage() {
     const fromTanker = phase === 'tanker';
     if (fromTanker) endRefuel();
     leg = Number(s.leg) || 0;
-    if (fromTanker || (s.join && player.pos.distanceTo(toBandit.fromArray(s.at)) > 2500)) formUp(s);
+    const joining = benched;
+    if (benched) {
+      benched = false;
+      state = 'flight';
+      touchEl.classList.remove('watch');
+      input.recenter();
+    }
+    const far = s.join && player.pos.distanceTo(toBandit.fromArray(s.at)) > 2500;
+    if (state === 'flight' && (joining || fromTanker || far)) formUp(s);
     if (s.phase === 'boss' && s.boss) copyBoss(s.boss);
   };
   const cuts = s.phase === 'tanker' || s.phase === 'approach' || phase === 'tanker';
@@ -628,17 +681,123 @@ function formUp(s: Stage) {
   me.shield = Math.max(me.shield, RESPAWN_SHIELD);
 }
 
+/** Host: a pilot lost a jet. */
+function lostJet(seat: number) {
+  const c = crew.get(seat);
+  if (!c) return;
+  c.lost++;
+  c.lives = Math.max(0, c.lives - 1);
+  if (c.lives <= 0) c.status = 'out';
+}
+
+/** Host: a pilot is down on the carrier. */
+function landed(seat: number, grade: string) {
+  const c = crew.get(seat);
+  if (c && phase === 'approach' && /^[A-D]$/.test(grade)) c.grade = grade;
+}
+
+/** Host: is everyone finished with this part, or with the whole mission? */
+function runPhases(dt: number) {
+  missionT += dt;
+  phaseT += dt;
+  const all = [...crew.values()];
+  const flying = flyers();
+  const nobody = !flying.length && !all.some((c) => c.status === 'wait' && here(c.seat));
+  if (phase === 'tanker' && !busy() && !nobody && (phaseT > TANKER_MAX || flying.every((c) => c.ready))) {
+    later(1.8, () => cut(endRefuel));
+  }
+  const finished = phase === 'approach' ? phaseT > LANDING_MAX || flying.every((c) => c.grade) : nobody;
+  // Someone cut off may be back in a moment.
+  const patience = phase !== 'approach' && all.some((c) => c.status !== 'out' && !here(c.seat)) ? 20 : 3;
+  doneT = finished ? doneT + dt : 0;
+  if (doneT < patience) return;
+  const won = phase === 'approach' && all.some((c) => c.grade);
+  net.send({ t: 'results', won, score, crew: all });
+  showSquadResults(won, score, all);
+}
+
+/** Out of jets, or `bench`ed until the next fight: ride along with a teammate. */
+function startWatching(bench = false) {
+  state = 'watch';
+  benched = bench;
+  approach.end();
+  refuel.end();
+  lock.reset();
+  touchEl.classList.add('watch');
+  watching = -1;
+  nextWatched(1);
+}
+
+function nextWatched(step: number) {
+  const seats = wingmen.list.filter((w) => w.flying).map((w) => w.seat).sort();
+  const i = seats.indexOf(watching);
+  watching = !seats.length ? -1 : seats[i < 0 ? 0 : (i + step + seats.length) % seats.length];
+}
+
+/** Take our (absent) jet along with the one we watch, so the world is built around it. */
+function rideAlong(dt: number) {
+  if (!wingmen.get(watching)?.flying) nextWatched(1);
+  const w = wingmen.get(watching);
+  if (w?.flying) player.setPose(w.pos, w.heading, 0, 0, w.speed);
+  else player.setPose(player.pos, player.heading + dt * 0.05, 0, 0, 0); // nobody in sight: look around slowly
+}
+
+/** How it went, pilot by pilot. Everyone sees the same table. */
+function showSquadResults(won: boolean, total: number, all: Crew[]) {
+  leaveFlight();
+  player.pullUp = MENU_PULL_UP;
+  state = 'results';
+  score = total;
+  finishedWell = won;
+  sound.tones(0, false, false);
+  sound.play('title');
+  if (won) sound.fanfare();
+  else sound.failed();
+  // Finishing a mission opens the next one, but not for a guest who hadn't got that far.
+  if (won && missionIndex < unlocked && unlocked < missionIndex + 2 && missionIndex < MISSIONS.length - 1) {
+    unlocked = missionIndex + 2;
+    store.set(UNLOCK_KEY, String(unlocked));
+  }
+  const isBest = recordSquad(score);
+  showBest();
+  $('rs-title').textContent = won ? `MISSION ${missionIndex + 1} COMPLETE` : 'MISSION FAILED';
+  $('rs-rows').replaceChildren(...all.filter((c) => CALL_SIGNS[c?.seat]).sort((a, b) => b.kills - a.kills).map((c) => {
+    const row = document.createElement('div');
+    const name = document.createElement('span');
+    const did = document.createElement('b');
+    name.textContent = CALL_SIGNS[c.seat] + (c.seat === me.seat ? ' (YOU)' : '');
+    name.style.color = COLORS[c.seat];
+    did.textContent = [
+      `${Number(c.kills) || 0} DOWNED`,
+      c.lost ? `${Number(c.lost)} LOST` : '',
+      c.grade ? `LANDED ${String(c.grade).slice(0, 1)}` : c.status === 'out' ? 'OUT' : c.status === 'wait' ? 'WAITED' : won ? 'NOT LANDED' : '',
+      c.late ? 'JOINED LATE' : '',
+    ].filter(Boolean).join(' · ');
+    row.append(name, did);
+    return row;
+  }));
+  $('rs-score').textContent = `SQUAD SCORE ${score}${isBest ? '  ·  NEW SQUAD BEST' : ''}`;
+  $('rs-next').textContent = 'TAP FOR THE LOBBY';
+  showOverlay(resultsEl);
+}
+let finishedWell = false; // the squad's last mission
+
+/** Others: nothing heard from the host for a while. */
+const hostSilent = () => follows() && performance.now() - heardHost > 3000;
+
 /** Every frame of a squad's mission. */
 function runSquad(dt: number) {
   if (!net.active || !inMission()) return;
   if (leads()) {
     if (phase === 'leg' || phase === 'boss') runFight(dt);
     report(dt);
+    runPhases(dt);
+    if (!inMission()) return; // that was the end of it
   } else {
     followStage();
     const m = hits.take(dt);
     if (m) net.send(m, net.host);
-    if (performance.now() - heardHost > 3000 && phase !== 'approach' && messageAlpha <= 0) flash('WAITING FOR THE HOST', 1.5);
+    if (hostSilent() && messageAlpha <= 0) flash(`WAITING FOR ${CALL_SIGNS[net.host]}`, 1.5);
   }
   // Tracers from teammates' guns: a pool of their own, so ours never run dry.
   mateGuns ??= Object.assign(new Guns(scene), { ground: groundAt });
@@ -753,8 +912,9 @@ function startMission(pick: Loadout) {
   phase = 'leg';
   state = 'flight';
   resetSquad();
+  if (leads()) crew.set(me.seat, newCrew(me.seat, me.lives));
   setStage();
-  if (follows()) hail();
+  if (follows()) hail(true);
   input.recenter();
   touchEl.classList.toggle('tilt', input.tilting);
   sound.play(mission.music);
@@ -798,7 +958,13 @@ function updateLeg(dt: number) {
 function startRefuel() {
   clearCombat();
   phase = 'tanker';
+  topped = false;
   sound.play('calm');
+  for (const c of crew.values()) c.ready = false;
+  if (state === 'watch') {
+    setStage();
+    return;
+  }
   // The tanker holds an altitude that clears every ridge along its track.
   let high = 0;
   for (let d = 0; d < 10000; d += 300) {
@@ -807,9 +973,6 @@ function startRefuel() {
   refuel.begin(player, high + 350);
   terrain.update(player.pos, Infinity);
   flash('JOIN THE TANKER', 2.5);
-  topped = false;
-  tankerT = 0;
-  ready.clear();
   setStage();
 }
 
@@ -820,12 +983,10 @@ function updateRefuel(dt: number) {
     sound.clunk();
     if (refuel.contact) buzzPhone(40);
   }
-  tankerT += dt;
   if (busy()) return;
   if (topped) {
     refuel.timeLeft = Math.max(0, refuel.timeLeft);
-    if (leads() && ([...present].every((seat) => ready.has(seat)) || tankerT > TANKER_MAX)) later(1.8, () => cut(endRefuel));
-    else if (messageAlpha <= 0) flash('WAITING FOR THE SQUAD', 2);
+    if (messageAlpha <= 0) flash('WAITING FOR THE SQUAD', 2);
     return;
   }
   /** Solo: on with the mission. In a squad: when everyone's done. */
@@ -833,6 +994,7 @@ function updateRefuel(dt: number) {
     if (!net.active) return later(1.8, () => cut(endRefuel));
     topped = true;
     if (follows()) net.send({ t: 'ready' }, net.host);
+    else crew.get(me.seat)!.ready = true;
   };
   if (me.fuel >= 100) {
     refueled = true;
@@ -947,7 +1109,7 @@ function copyBoss(b: BossPlace) {
 
 /** The airbase puts up another fighter, if the sky isn't already full. */
 function scramble(from: THREE.Vector3, dir: THREE.Vector3) {
-  if (!(state === 'flight' || (leads() && state === 'down')) || enemies.aliveCount >= crowded(pilots())) return;
+  if (!(state === 'flight' || (leads() && inMission())) || enemies.aliveCount >= crowded(pilots())) return;
   enemies.launch(Math.random() < 0.6 ? 'F' : 'D', from, dir, wave + level.rank, nextPrey());
 }
 
@@ -989,6 +1151,11 @@ function startApproach() {
   const first = phase !== 'approach'; // not another go
   phase = 'approach';
   sound.play('calm');
+  topped = false;
+  if (state === 'watch') {
+    if (first) setStage();
+    return;
+  }
   approach.begin(player);
   // Open sea around the carrier and the whole approach path.
   const mid = approach.pathPoint(800, new THREE.Vector3());
@@ -1002,6 +1169,7 @@ function updateApproach(dt: number) {
   const before = approach.outcome;
   const gate = approach.gate;
   approach.update(dt, input, player);
+  if (topped && messageAlpha <= 0) flash('WAITING FOR THE SQUAD', 2);
   if (approach.gate !== gate) {
     const [w, h] = Approach.gateSize(approach.d);
     if (Math.abs(approach.lat) < w && Math.abs(approach.h - Approach.glide(approach.d)) < h) sound.gate(gate);
@@ -1016,7 +1184,13 @@ function updateApproach(dt: number) {
     shake = 0.8;
     sound.trap();
     buzzPhone(150);
-    later(3, showResults);
+    if (!net.active) later(3, showResults);
+    else {
+      topped = true;
+      award(LANDING_BONUS[approach.grade] ?? 0);
+      if (follows()) net.send({ t: 'landed', grade: approach.grade }, net.host);
+      else landed(me.seat, approach.grade);
+    }
   } else {
     flash('MISSED THE DECK · GO AROUND', 3);
     later(2.2, () => cut(startApproach));
@@ -1051,7 +1225,7 @@ function showResults() {
 
 function leaveResults() {
   if (net.active) {
-    if (missionIndex < MISSIONS.length - 1) missionIndex++;
+    if (finishedWell && missionIndex < MISSIONS.length - 1) missionIndex++;
     showSquad();
     return;
   }
@@ -1093,6 +1267,8 @@ function destroyEnemy(e: Enemy, points: number, by = me.seat) {
   const mine = by === me.seat;
   const won = award(points);
   if (mine) me.kills++;
+  const c = crew.get(by);
+  if (c) c.kills++;
   if (leads()) news.push(['kill', e.id, by, won]);
   blowUp(e, mine ? won : 0, mine);
 }
@@ -1141,6 +1317,8 @@ function die(reason: string, intoGround = false) {
   downTimer = 3.2;
   deathSpin = 0;
   me.lives--;
+  if (follows()) net.send({ t: 'down' }, net.host);
+  else if (leads()) lostJet(me.seat);
   crashed = intoGround;
   if (crashed) {
     crashAt.copy(player.pos);
@@ -1184,10 +1362,6 @@ function respawn() {
 }
 
 function gameOver() {
-  if (leads()) net.send({ t: 'over' });
-  else if (follows()) net.send({ t: 'out' }, net.host);
-  sendPose(0, false);
-  wingmen.clear();
   state = 'over';
   player.pullUp = MENU_PULL_UP;
   clearCombat();
@@ -1427,7 +1601,9 @@ addEventListener('keydown', (e) => {
   }
   const go = e.code === 'Enter' || e.code === 'Space';
   if (go && e.target instanceof HTMLButtonElement) return; // pressing that button, not starting
-  if (state === 'title' && go) {
+  if (state === 'watch' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+    nextWatched(e.code === 'ArrowLeft' ? -1 : 1);
+  } else if (state === 'title' && go) {
     wakeFromGesture();
     showLoadout(true);
   } else if (state === 'over' && go && overlayReady(800)) {
@@ -1448,8 +1624,9 @@ addEventListener('keydown', (e) => {
   }
 });
 function pause() {
-  if (state !== 'flight' && state !== 'down') return;
+  if (!inMission()) return;
   armQuit(false);
+  lobby.draw(); // the pilot list
   pauseEl.hidden = false;
   $('pause-title').textContent = net.active ? 'SQUAD STILL FLYING' : 'PAUSED';
   if (net.active) return; // the others don't stop, so neither does the game
@@ -1496,6 +1673,9 @@ function leaveFlight() {
   fadeEl.style.opacity = '0';
 }
 pauseEl.addEventListener('pointerup', resume);
+addEventListener('pointerup', (e) => {
+  if (state === 'watch' && (e.target === canvas || e.target === hudCanvas)) nextWatched(1);
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (!net.active) pause();
@@ -1520,6 +1700,13 @@ document.addEventListener('visibilitychange', () => {
 // ---------------------------------------------------------------- loop
 
 const attract = { x: 0, y: 0, boost: false };
+/** Rise and fall with the land; `attract.x` steers. */
+function autopilot() {
+  const ahead = terrain.ground(player.pos.x + player.fwd.x * 900, player.pos.z + player.fwd.z * 900);
+  const climb = (Math.max(ahead, groundAt(player.pos.x, player.pos.z)) + 330 - player.pos.y) * 0.0012;
+  attract.y = THREE.MathUtils.clamp((climb - player.pitch) * 1.5, -0.6, 0.8);
+  return attract;
+}
 const drogue = new THREE.Vector3();
 const toBandit = new THREE.Vector3();
 const velocity = new THREE.Vector3();
@@ -1528,6 +1715,26 @@ applyMission(missionIndex);
 
 function frame(now: number) {
   requestAnimationFrame(frame);
+  step(now);
+}
+
+// A host who looks at another tab mustn't freeze everyone's fight: the browser
+// stops drawing the page, so a worker's timer runs the game meanwhile.
+// (A locked phone stops that too; the others are told to wait.)
+let ticker: Worker | null = null;
+document.addEventListener('visibilitychange', () => {
+  if (ticker || !idle() || !inMission()) return;
+  ticker = new Worker(new URL('./ticker.ts', import.meta.url), { type: 'module' });
+  ticker.onmessage = () => {
+    if (idle() && inMission()) step(performance.now());
+    else {
+      ticker?.terminate();
+      ticker = null;
+    }
+  };
+});
+
+function step(now: number) {
   const realDt = (now - last) / 1000;
   const dt = Math.min(0.05, realDt);
   last = now;
@@ -1557,14 +1764,12 @@ function frame(now: number) {
   if (menu) {
     // Attract mode: weave across the islands, rising and falling with the land.
     attract.x = Math.sin(time * 0.25) * 0.55;
-    const ahead = terrain.ground(player.pos.x + player.fwd.x * 900, player.pos.z + player.fwd.z * 900);
-    const climb = (Math.max(ahead, groundAt(player.pos.x, player.pos.z)) + 330 - player.pos.y) * 0.0012;
-    attract.y = THREE.MathUtils.clamp((climb - player.pitch) * 1.5, -0.6, 0.8);
-    player.update(dt, attract);
+    player.update(dt, autopilot());
     if (Math.abs(player.roll) > 0.35) fx.wingtips(player.pos, player.right, player.fwd, player.speed * dt, 0.5, 1.4);
   } else if (state === 'results') {
     // Parked on deck (or wherever the mission ended) behind the scoreboard.
   } else {
+    if (state === 'watch') rideAlong(dt);
     const flying = state === 'flight';
     const combat = phase === 'leg' || phase === 'boss';
 
@@ -1573,8 +1778,12 @@ function frame(now: number) {
     } else if (phase === 'approach') {
       if (flying) updateApproach(dt);
     } else if (flying) {
-      player.update(dt, input);
-      me.fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
+      if (idle()) {
+        attract.x = 0.2; // a wide circle
+        player.update(dt, autopilot());
+        me.shield = 1;
+      } else player.update(dt, input);
+      if (!hostSilent() && !idle()) me.fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
       if (me.fuel <= 0 && fadeDir <= 0) {
         me.fuel = 0;
         die('FLAMEOUT');
@@ -1680,7 +1889,10 @@ function frame(now: number) {
         if (crashBlasts % 2) sound.explosion(500);
       }
       if (downTimer <= 0) {
-        if (me.lives <= 0) gameOver();
+        if (me.lives <= 0) {
+          if (net.active) startWatching();
+          else gameOver();
+        }
         else if (phase === 'approach') {
           // Another jet, another try.
           state = 'flight';
@@ -1695,7 +1907,7 @@ function frame(now: number) {
     }
 
     // The host's waves keep coming while the host is down.
-    if ((state === 'flight' || (leads() && state === 'down')) && phase === 'leg' && !follows()) updateLeg(dt);
+    if ((state === 'flight' || (leads() && inMission())) && phase === 'leg' && !follows()) updateLeg(dt);
     runSquad(dt);
   }
 
@@ -1770,6 +1982,13 @@ function frame(now: number) {
       camera.rotateX(-deathSpin * 0.35);
     }
   }
+  if (state === 'watch') {
+    // Behind and above the jet we ride along with.
+    const back = wingmen.get(watching)?.flying ? 46 : 160;
+    camera.position.addScaledVector(player.fwd, -back);
+    camera.position.y = Math.max(player.pos.y + back * 0.28, groundAt(camera.position.x, camera.position.z) + 25);
+    camera.lookAt(player.pos.x + player.fwd.x * 60, player.pos.y, player.pos.z + player.fwd.z * 60);
+  }
   shake = Math.max(0, shake - dt * 2);
   // Rough air: boosting, hard turns and skimming the ground all rattle the jet.
   let rough = 0;
@@ -1785,28 +2004,33 @@ function frame(now: number) {
   }
   world.update(time, camera, menu ? 0 : -player.roll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
 
-  renderer.render(scene, camera);
-  renderMirror(dt, combatHud);
+  if (!document.hidden) {
+    renderer.render(scene, camera);
+    renderMirror(dt, combatHud);
+  }
 
   messageAlpha = Math.max(0, messageAlpha - dt);
   hitMarker = Math.max(0, hitMarker - dt);
   glare = Math.max(0, glare - dt * 1.6);
   for (const p of popups) p.age += dt;
   if (popups.length && popups[0].age > POPUP_LIFE) popups.shift();
-  if (state === 'down') {
+  if (state === 'watch') {
+    const w = wingmen.get(watching);
+    hud.drawWatch({
+      name: w?.flying ? `WATCHING ${w.name}` : phase === 'tanker' ? 'THE SQUAD IS REFUELLING' : phase === 'approach' ? 'THE SQUAD IS LANDING' : 'NO ONE IN SIGHT',
+      color: w?.flying ? w.color : '#d5ecff',
+      status: fightStatus(), score, message, messageAlpha,
+      hint: benched ? `YOU JOIN THE NEXT ${phase === 'approach' ? 'MISSION' : 'FIGHT'}` : wingmen.list.filter((t) => t.flying).length > 1 ? 'TAP OR ◀ ▶ FOR THE NEXT PILOT' : 'OUT OF JETS',
+    });
+  } else if (state === 'down') {
     hud.drawMessage(message, messageAlpha);
   } else if (state === 'flight' && phase === 'tanker') {
     hud.drawRefuel({ camera, refuel, drogue: refuel.drogueWorld(drogue), fuel: me.fuel, score, message, messageAlpha });
   } else if (state === 'flight' && phase === 'approach') {
     hud.drawLanding({ camera, approach, player, score, message, messageAlpha });
   } else if (combatHud) {
-    let bandits = 0;
-    for (const e of enemies.list) if (e.alive) bandits++;
-    const status = phase === 'boss'
-      ? (boss.alive ? `TARGET: ${boss.type.name}  ·  BANDITS ${bandits}` : 'TARGET DESTROYED')
-      : `LEG ${leg + 1}  ·  WAVE ${legWave}/${mission.legs[leg]?.length ?? 0}  ·  BANDITS ${bandits + reserve.length}`;
     hud.draw({
-      player, enemies: targets, camera, score, status, message, messageAlpha, firing: input.fire, hitMarker,
+      player, enemies: targets, camera, score, status: fightStatus(), message, messageAlpha, firing: input.fire, hitMarker,
       lockTarget: lock.target,
       lockProgress: lock.progress,
       locked: lock.locked,
@@ -1828,6 +2052,15 @@ function frame(now: number) {
   } else {
     hud.clear();
   }
+}
+
+/** Top-right line: how far along the fight is. */
+function fightStatus() {
+  if (phase === 'tanker' || phase === 'approach') return '';
+  const bandits = enemies.aliveCount;
+  return phase === 'boss'
+    ? (boss.alive ? `TARGET: ${boss.type.name}  ·  BANDITS ${bandits}` : 'TARGET DESTROYED')
+    : `LEG ${leg + 1}  ·  WAVE ${legWave}/${mission.legs[leg]?.length ?? 0}  ·  BANDITS ${bandits + reserve.length}`;
 }
 
 /** The view behind the jet, drawn into a small window over the cockpit view. */
@@ -1882,7 +2115,7 @@ if (import.meta.env.DEV) {
       if (follows()) hits.add(e.id, 99, 100);
       destroyEnemy(e, worth(e, 100));
     }),
-    squad: () => ({ present: [...present], reserve, stageNo, wanted, topped, ready: [...ready], prey: enemies.list.filter((e) => e.alive).map((e) => (e.prey === player ? me.seat : (e.prey as Wingman)?.seat)) }),
+    squad: () => ({ crew: [...crew.values()], pilots: pilots(), reserve, stageNo, wanted, topped, benched, watching, phaseT, doneT, prey: enemies.list.filter((e) => e.alive).map((e) => (e.prey === player ? me.seat : (e.prey as Wingman)?.seat)) }),
     hitBoss: (n: number) => damageBoss(n),
     start: (i = 1, m = missionIndex, d: DifficultyName = settings.difficulty) => {
       settings.difficulty = d;

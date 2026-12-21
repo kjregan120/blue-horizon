@@ -32,6 +32,18 @@ function load(): Run[] {
   return list.sort((a, b) => b.score - a.score).slice(0, SIZE);
 }
 
+const SQUAD_KEY = 'blue-horizon-squad-best';
+
+/** The best mission flown with others: kept apart, as more pilots score more. */
+export const squadBest = () => Math.max(0, Math.floor(Number(store.get(SQUAD_KEY))) || 0);
+
+/** Says whether it's a new best. */
+export function recordSquad(score: number) {
+  if (score <= squadBest()) return false;
+  store.set(SQUAD_KEY, String(score));
+  return true;
+}
+
 let runs = load();
 
 export const topRuns = (): readonly Run[] => runs;
