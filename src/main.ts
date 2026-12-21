@@ -11,13 +11,14 @@ import { Sound } from './audio';
 import { LockOn, Missiles, type Missile } from './missiles';
 import { Boss } from './boss';
 import { Approach, Refuel } from './ops';
-import { LOADOUTS, MISSIONS, type Loadout, type Mission } from './missions';
+import { LOADOUTS, MISSIONS, SILENT_NIGHT, holidaySeason, type Loadout, type Mission } from './missions';
+import { Santa } from './santa';
 import { Terrain } from './terrain';
 import { store } from './store';
 import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty';
 import { saveSettings, settings } from './settings';
 import { ChaseView } from './view';
-import { recordRun, recordSquad, squadBest, topRuns } from './scores';
+import { holidayBest, recordHoliday, recordRun, recordSquad, squadBest, topRuns } from './scores';
 import { Pilot, RESPAWN_SHIELD } from './pilot';
 import { Net, numbers, type Msg } from './net';
 import { HitReport, crowd, crowded, newCrew, type BossPlace, type Crew, type Stage } from './coop';
@@ -84,6 +85,9 @@ const boss = new Boss(scene, fx);
 const refuel = new Refuel(scene);
 const approach = new Approach(scene);
 const terrain = new Terrain(scene);
+/** The one to guard in the holiday mission. */
+const santa = new Santa(scene, terrain);
+missiles.ward = guns.ward = santa;
 const net = new Net();
 const wingmen = new Wingmen(scene);
 const groundAt = (x: number, z: number) => terrain.ground(x, z);
@@ -115,6 +119,8 @@ let phase: Phase = 'leg';
 let unlocked = THREE.MathUtils.clamp(Math.floor(Number(store.get(UNLOCK_KEY))) || 1, 1, MISSIONS.length);
 let missionIndex = unlocked - 1;
 let mission: Mission = MISSIONS[missionIndex];
+/** Flying this instead of a campaign mission. */
+let special: Mission | null = null;
 /** Everything guns, missiles, lock-on and the HUD can shoot at. */
 let targets: Enemy[] = enemies.list;
 
@@ -251,7 +257,7 @@ function listRuns() {
 }
 /** Save the score so far. True if this run is now the best one. */
 function saveRun() {
-  if (net.active) return false; // best runs are for solo play
+  if (net.active || special) return false; // best runs are for solo play, and the campaign
   const place = recordRun({ id: runId, score, mission: missionIndex + 1, mode: settings.difficulty });
   showBest();
   return place === 0;
@@ -262,6 +268,8 @@ function showBest() {
   const together = squadBest();
   $('squad-best').textContent = together ? `BEST WITH A SQUAD ${together}` : '';
   $('btn-scores').hidden = !top && !together;
+  const holiday = holidayBest();
+  $('btn-holiday').textContent = `★ ${SILENT_NIGHT.name}${holiday ? ` · BEST ${holiday}` : ''} ★`;
   listRuns();
 }
 showBest();
@@ -308,6 +316,7 @@ const lobby = new Lobby(net, {
 
 /** Out of a squad: this pilot's own difficulty again, and only missions they have opened. */
 function backToSolo() {
+  special = null;
   level = DIFFICULTIES[settings.difficulty];
   applyMission(Math.min(missionIndex, unlocked - 1));
 }
@@ -826,7 +835,10 @@ function applyMission(index: number) {
   player.pullUp = MENU_PULL_UP; // the jet behind the menus flies itself
 
   missionIndex = index;
-  mission = MISSIONS[index];
+  mission = special ?? MISSIONS[index];
+  if (!special) santa.end();
+  $('missions').hidden = !!special;
+  $('lo-back').hidden = !special;
   world.setMood(mission.mood);
   terrain.setRegion(...mission.region, mission.palette);
   terrain.clearClearings();
@@ -835,7 +847,7 @@ function applyMission(index: number) {
   terrain.update(player.pos, Infinity);
   refuel.wind = approach.wind = mission.wind * level.wind;
   approach.guide = level.guide;
-  $('lo-mission').textContent = `MISSION ${index + 1} · ${mission.name} · ${level.label}`;
+  $('lo-mission').textContent = `${special ? '' : `MISSION ${index + 1} · `}${mission.name} · ${level.label}`;
   $('lo-brief').textContent = mission.briefing;
   missionBtns.forEach((b, i) => {
     b.disabled = i >= unlocked;
@@ -867,7 +879,7 @@ function showLoadout(fresh: boolean) {
 }
 
 function pickMission(index: number) {
-  if (state !== 'loadout' || setupRow.hidden || index < 0 || index >= unlocked || index === missionIndex) return;
+  if (special || state !== 'loadout' || setupRow.hidden || index < 0 || index >= unlocked || index === missionIndex) return;
   sound.ui();
   applyMission(index);
 }
@@ -900,6 +912,8 @@ function startMission(pick: Loadout) {
   refuel.end();
   terrain.clearClearings();
   terrain.addClearing(0, 0, HOME_CLEARING);
+  santa.end();
+  if (mission.escort) startEscort();
   terrain.update(player.pos, Infinity);
   targets = enemies.list;
   wave = mission.rank;
@@ -919,9 +933,134 @@ function startMission(pick: Loadout) {
   input.recenter();
   touchEl.classList.toggle('tilt', input.tilting);
   sound.play(mission.music);
-  flash(`MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
+  flash(special ? 'PROTECT SANTA' : `MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
   for (const o of [titleEl, lobby.root, loadoutEl, overEl, resultsEl]) o.hidden = true;
   syncMouse(); // while the click that started this still counts
+}
+
+// ---------------------------------------------------------------- the holiday mission
+
+let sentFor = -1; // the stop whose wave is in the air
+let calledAt = -99; // when Santa last spoke
+let nthBandit = 0;
+
+function startEscort() {
+  // Easy gives him a thicker skin, hard a thinner one.
+  const plan = mission.escort!;
+  santa.begin({ ...plan, hits: Math.round(plan.hits / level.damage) }, player.pos);
+  sentFor = -1;
+  calledAt = -99;
+  nthBandit = 0;
+}
+
+/** Santa on the radio. Small talk waits its turn. */
+function santaSays(text: string, urgent = false) {
+  if (!urgent && time - calledAt < 7) return;
+  calledAt = time;
+  flash(`SANTA: ${text}`, 2.4);
+}
+
+/** Two bandits in three go for the sleigh, the rest keep its guards busy. */
+function escortPrey(): Jet {
+  return nthBandit++ % 3 === 2 && state === 'flight' ? player : santa;
+}
+
+const oneOf = (lines: string[]) => lines[Math.floor(Math.random() * lines.length)];
+
+const escortEvents = {
+  hit: (lost: number) => {
+    fx.spark(santa.pos);
+    sound.explosion(santa.pos.distanceTo(player.pos));
+    santaSays(lost ? `OOF! ${lost} PRESENTS LOST` : 'OOF! STILL FLYING', true);
+  },
+  dropped: () => {
+    score += pay(100);
+  },
+  arrived: (stop: number) => {
+    flash(`VILLAGE ${stop + 1} · DELIVERING`, 2.4);
+  },
+  served: (stop: number) => {
+    me.waveCleared();
+    me.rearm();
+    sound.success();
+    const left = santa.villages.length - stop - 1;
+    flash(left ? `VILLAGE ${stop + 1} DONE · ${left} TO GO` : 'EVERY VILLAGE HAS ITS PRESENTS', 2.6);
+  },
+  leaving: (early: boolean) => {
+    // The bandits have nothing left to chase.
+    if (early) flash('SANTA: TOO HOT FOR THE REINDEER! HOME WE GO!', 4);
+    else flash('SANTA: HO HO HO! THANK YOU, PILOT!', 4);
+    for (const e of enemies.list) if (e.alive) e.prey = player;
+  },
+  gone: () => (state === 'down' ? cut(showHoliday) : later(1.5, () => cut(showHoliday))),
+  rolled: () => santaSays(oneOf(['HOLD ON TO YOUR ANTLERS!', 'WHEEE!', 'ROLL, MY BEAUTIES!'])),
+  flares: () => {
+    sound.flare();
+    santaSays('HAVE SOME BAUBLES!');
+  },
+  teleport: (from: THREE.Vector3, to: THREE.Vector3) => {
+    for (const at of [from, to]) {
+      fx.flak(at);
+      for (let i = 0; i < 40; i++) fx.trail(toBandit.randomDirection().multiplyScalar(8 + Math.random() * 26).add(at), true);
+    }
+    sound.success();
+    santaSays('NOW YOU SEE ME…', true);
+  },
+};
+
+/** Santa's round, and the bandits sent after him. */
+function updateEscort(dt: number) {
+  const plan = mission.escort!;
+  const was = santa.mode;
+  santa.update(dt, player.pos, missiles, escortEvents);
+  if (!santa.inPlay) return;
+  // A wave on the way to each village, once he's clear of the last one.
+  const flown = santa.next ? Math.hypot(santa.next.pos.x - santa.pos.x, santa.next.pos.z - santa.pos.z) : 0;
+  if (santa.mode === 'fly' && was === 'fly' && sentFor < santa.stop && flown < (santa.stop ? 5600 : 4300)) {
+    sentFor = santa.stop;
+    wave++;
+    // Leftovers count: he's never swamped by more than the sky was meant to hold.
+    const room = Math.max(2, 11 - enemies.aliveCount);
+    enemies.spawnWave(plan.waves[santa.stop].slice(0, room), escortPrey, wave + level.rank);
+    santaSays(santa.stop === santa.villages.length - 1 ? 'LAST VILLAGE. HERE THEY ALL COME!' : oneOf(['BANDITS AHEAD!', 'THEY’RE AFTER THE PRESENTS!', 'NAUGHTY LIST, TWELVE O’CLOCK!']), true);
+    sound.waveStart();
+  } else if (missiles.chasers(santa) > 0) santaSays(oneOf(['BANDIT ON MY SIX!', 'A LITTLE HELP, PILOT!', 'MISSILE! MISSILE!']));
+}
+
+function showHoliday() {
+  const plan = mission.escort!;
+  const total = plan.stops * plan.perStop;
+  const perfect = santa.delivered === total;
+  const bonus = perfect ? pay(5000) : 0;
+  score += bonus;
+  leaveFlight();
+  state = 'results';
+  player.pullUp = MENU_PULL_UP;
+  sound.tones(0, false, false);
+  sound.play('title');
+  sound.fanfare();
+  const isBest = recordHoliday(score);
+  showBest();
+  $('rs-title').textContent = 'SILENT NIGHT';
+  const rows: [string, string][] = [
+    ['Presents delivered', `${santa.delivered} OF ${total}`],
+    ['Villages', `${santa.stop} OF ${plan.stops}`],
+    ['Bandits stopped', String(me.kills)],
+    ['Santa', santa.leftEarly ? 'GOT AWAY SAFELY' : perfect ? `NOT ONE LOST  +${bonus}` : 'HOME SAFE'],
+  ];
+  $('rs-rows').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  $('rs-score').textContent = `SCORE ${score}${isBest ? '  ·  NEW BEST' : ''}`;
+  $('rs-next').textContent = 'TAP TO CONTINUE';
+  showOverlay(resultsEl);
+}
+
+/** Back to the campaign's title screen. */
+function leaveHoliday() {
+  santa.end();
+  backToSolo();
+  state = 'title';
+  sound.play('title');
+  showOverlay(titleEl);
 }
 
 function updateLeg(dt: number) {
@@ -1226,6 +1365,7 @@ function showResults() {
 }
 
 function leaveResults() {
+  if (special) return leaveHoliday();
   if (net.active) {
     if (finishedWell && missionIndex < MISSIONS.length - 1) missionIndex++;
     showSquad();
@@ -1405,9 +1545,23 @@ const missileEvents = {
     damagePlayer(MISSILE_DAMAGE);
   },
   burst: (at: THREE.Vector3) => fx.spark(at),
+  hitWard: (m: Missile) => {
+    fx.explode(m.pos, santa.fwd.clone().multiplyScalar(santa.speed), 0.6);
+    santa.struck(escortEvents);
+  },
+  bounced: (at: THREE.Vector3) => {
+    fx.spark(at);
+    sound.ui();
+  },
 };
+guns.onBounce = missileEvents.bounced;
 
 function enemyTryFire(e: Enemy, dir?: THREE.Vector3) {
+  if (e.prey === santa) {
+    const cap = Math.max(1, Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2)) + level.missiles);
+    if (!santa.inPlay || missiles.chasers(santa) >= cap) return false;
+    return !!missiles.incoming(toBandit.copy(e.pos).addScaledVector(e.dir, 10), e.dir, e.speed, santa);
+  }
   const mate = e.prey === player ? null : (e.prey as Wingman);
   if (mate ? !mate.flying || mate.shielded : state !== 'flight' || me.shield > 0) return false;
   const most = Math.max(1, Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2)) + level.missiles);
@@ -1574,6 +1728,14 @@ function tryAgain() {
   if (net.active) showSquad();
   else showLoadout(true);
 }
+$('btn-holiday').hidden = !holidaySeason();
+onPress($('btn-holiday'), () => {
+  wakeFromGesture();
+  sound.ui();
+  special = SILENT_NIGHT;
+  showLoadout(true);
+});
+onPress($('lo-back'), leaveHoliday);
 onPress($('btn-squad'), () => {
   wakeFromGesture();
   sound.ui();
@@ -1702,6 +1864,7 @@ function leaveFlight() {
   refuel.end();
   boss.hide();
   clearCombat();
+  if (special) santa.leaveScene();
   afterFn = fadeThen = null;
   fade = fadeDir = 0;
   messageAlpha = shake = damageFlash = 0;
@@ -1827,13 +1990,14 @@ function step(now: number) {
         player.update(dt, autopilot());
         me.shield = 1;
       } else player.update(dt, input);
-      if (!hostSilent() && !idle()) me.fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
+      if (!hostSilent() && !idle() && !special) me.fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
       if (me.fuel <= 0 && fadeDir <= 0) {
         me.fuel = 0;
         die('FLAMEOUT');
       }
     }
 
+    if (mission.escort && santa.active) updateEscort(dt);
     if (combat) {
       if (follows()) {
         enemies.follow(dt);
@@ -1935,7 +2099,11 @@ function step(now: number) {
       if (downTimer <= 0) {
         if (me.lives <= 0) {
           if (net.active) startWatching();
-          else gameOver();
+          else if (special) {
+            // Nobody left to guard him: he makes his own way home, and we watch.
+            santa.leave(true, escortEvents);
+            downTimer = 0.5;
+          } else gameOver();
         }
         else if (phase === 'approach') {
           // Another jet, another try.
@@ -1951,7 +2119,7 @@ function step(now: number) {
     }
 
     // The host's waves keep coming while the host is down.
-    if ((state === 'flight' || (leads() && inMission())) && phase === 'leg' && !follows()) updateLeg(dt);
+    if ((state === 'flight' || (leads() && inMission())) && phase === 'leg' && !follows() && !mission.escort) updateLeg(dt);
     runSquad(dt);
   }
 
@@ -2131,6 +2299,10 @@ function step(now: number) {
       popups,
       roll: viewRoll,
       sight,
+      ward: santa.inPlay ? {
+        name: mission.escort!.who, tag: santa.magic > 0 ? ` ☆${Math.ceil(santa.magic)}s` : ' ★', pos: santa.pos, cheer: santa.cheer, chased: missiles.chasers(santa) > 0,
+        stop: santa.next?.pos ?? null, stopName: `VILLAGE ${santa.stop + 1}`,
+      } : null,
       aim: input.aiming ? input.mouse.dir : null,
       mates: wingmen.list.filter((t) => t.visible),
     });
@@ -2162,6 +2334,7 @@ function targetRange() {
 function fightStatus() {
   if (phase === 'tanker' || phase === 'approach') return '';
   const bandits = enemies.aliveCount;
+  if (mission.escort) return `VILLAGE ${Math.min(santa.stop + 1, mission.escort.stops)}/${mission.escort.stops}  ·  ${mission.escort.cargo} ${santa.sack + santa.delivered}  ·  BANDITS ${bandits}`;
   return phase === 'boss'
     ? (boss.alive ? `TARGET: ${boss.type.name}  ·  BANDITS ${bandits}` : 'TARGET DESTROYED')
     : `LEG ${leg + 1}  ·  WAVE ${legWave}/${mission.legs[leg]?.length ?? 0}  ·  BANDITS ${bandits + reserve.length}`;
@@ -2210,7 +2383,7 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
+    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
     settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (me.armor = a),
     setFuel: (f: number) => (me.fuel = f),
@@ -2220,6 +2393,22 @@ if (import.meta.env.DEV) {
       destroyEnemy(e, worth(e, 100));
     }),
     squad: () => ({ crew: [...crew.values()], pilots: pilots(), reserve, stageNo, wanted, topped, benched, watching, phaseT, doneT, prey: enemies.list.filter((e) => e.alive).map((e) => (e.prey === player ? me.seat : (e.prey as Wingman)?.seat)) }),
+    holiday: (i = 1, d: DifficultyName = settings.difficulty) => {
+      special = SILENT_NIGHT;
+      level = DIFFICULTIES[d];
+      score = 0;
+      me.lives = level.lives;
+      applyMission(missionIndex);
+      startMission(LOADOUTS[i]);
+    },
+    /** Run the game on without drawing it. */
+    skipAhead: (seconds: number, each?: () => void) => {
+      for (let i = 0; i < seconds * 30; i++) {
+        each?.();
+        step(last + 1000 / 30);
+      }
+      last = performance.now();
+    },
     hitBoss: (n: number) => damageBoss(n),
     start: (i = 1, m = missionIndex, d: DifficultyName = settings.difficulty) => {
       settings.difficulty = d;

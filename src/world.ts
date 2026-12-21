@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import { MOODS, type Mood, type MoodName } from './moods';
-import { Storm } from './weather';
+import { Snow, Storm } from './weather';
 
 const tinted = ([c, k]: [string, number]) => new THREE.Color(c).multiplyScalar(k);
 
@@ -18,12 +18,14 @@ export class World {
   private fog = new THREE.Fog('#b9d2e8', 900, 7000);
   private viewLimit = Infinity;
   readonly storm: Storm;
+  private snow: Snow;
   mood: Mood = MOODS.noon;
 
   constructor(scene: THREE.Scene) {
     scene.fog = this.fog;
     scene.add(this.hemi, this.sun);
     this.storm = new Storm(scene);
+    this.snow = new Snow(scene);
 
     // ---- sky ----
     this.skyMat = new THREE.ShaderMaterial({
@@ -228,6 +230,7 @@ export class World {
     this.cloudMat.uniforms.uLit.value.set(m.cloudLit);
     this.cloudMat.uniforms.uShade.value.set(m.cloudShade);
     this.storm.set(m.storm);
+    this.snow.set(!!m.snow);
     this.limitView(this.viewLimit);
   }
 
@@ -240,6 +243,7 @@ export class World {
 
   update(time: number, camera: THREE.PerspectiveCamera, roll: number, dt: number, vel: THREE.Vector3) {
     this.storm.update(dt, camera, vel);
+    this.snow.update(dt, camera, vel);
     this.skyMat.uniforms.uFlash.value = this.storm.flash * 0.5;
     this.hemi.intensity = this.mood.fill * (1 + this.storm.flash * 1.2);
     this.sky.position.copy(camera.position);

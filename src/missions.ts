@@ -3,6 +3,7 @@ import type { MoodName } from './moods';
 import type { PaletteName } from './terrain';
 import type { TrackName } from './music';
 import type { BossKind } from './boss';
+import type { EscortPlan } from './santa';
 
 /** Missile types offered on the loadout screen: trade range for count. */
 export interface Loadout {
@@ -62,6 +63,8 @@ export interface Mission {
   maxMissiles: number;
   /** Gusts while refueling and landing. */
   wind: number;
+  /** Instead of legs, tanker, target and carrier: guard someone on their round. */
+  escort?: EscortPlan;
 }
 
 export const MISSIONS: Mission[] = [
@@ -94,3 +97,16 @@ export const MISSIONS: Mission[] = [
     mood: 'storm', palette: 'green', region: [-24000, 42000], music: 'raid', rank: 3, maxMissiles: 4, wind: 1.6,
   },
 ];
+
+/** The holiday mission: on its own button, outside the campaign. */
+export const SILENT_NIGHT: Mission = {
+  name: 'OPERATION SILENT NIGHT',
+  briefing: 'Santa is delivering presents through restricted airspace, and the bandits are after his sleigh. Stay with him from village to village. Your shots can\u2019t hurt him.',
+  legs: [], boss: 'ship', bossHp: 0, escorts: '',
+  mood: 'silent', palette: 'ice', region: [-6000, -24000], music: 'raid', rank: 1, maxMissiles: 5, wind: 1,
+  escort: { who: 'SANTA', cargo: 'PRESENTS', stops: 6, perStop: 10, waves: ['FFF', 'FFFF', 'FFDD', 'FFFDD', 'FFDDH', 'FFFDDH'], hits: 10 },
+};
+
+const DAY = new Date();
+/** The button shows from 1 December to 6 January, by this device's date. */
+export const holidaySeason = (d = DAY) => d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6);

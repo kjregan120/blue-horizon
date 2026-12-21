@@ -47,6 +47,7 @@ export interface Missile {
   closest: number; // closest approach to its target so far
   inWindow: boolean; // close enough that a hard break will shake it
   breakT: number; // seconds of hard break held inside the window
+  bounceT: number; // seconds before it can bounce off someone under guard again
   needRelease: boolean; // was already breaking when the window opened
   mesh: THREE.Group;
 }
@@ -82,6 +83,10 @@ export interface MissileEvents {
   hitEnemy(e: Enemy, by: Missile): void;
   hitPlayer(m: Missile): void;
   burst(at: THREE.Vector3): void;
+  /** An enemy missile got through to whoever the pilots are guarding. */
+  hitWard(m: Missile): void;
+  /** One of our own touched them: it does nothing. */
+  bounced(at: THREE.Vector3): void;
   /** A bandit's flares pulled one of the player's missiles away. */
   decoyed(e: Enemy): void;
 }
@@ -101,6 +106,8 @@ export class Missiles {
   ground: (x: number, z: number) => number = () => 0;
   private makeMissile: () => Missile;
   private makeFlare: () => Flare;
+  /** Someone under guard (Santa): enemy missiles can hit them, ours bounce off. */
+  ward: (Jet & { radius: number; inPlay: boolean; active: boolean }) | null = null;
   /** The loadout picked before the mission. */
   playerSpec: Spec = PLAYER_MSL;
 
@@ -133,7 +140,7 @@ export class Missiles {
       scene.add(g);
       const m: Missile = {
         owner: 'player', spec: PLAYER_MSL, pos: new THREE.Vector3(), dir: new THREE.Vector3(), speed: 0,
-        age: 0, active: false, target: null, chasing: null, mate: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, needRelease: false, mesh: g,
+        age: 0, active: false, target: null, chasing: null, mate: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, bounceT: 0, needRelease: false, mesh: g,
       };
       this.list.push(m);
       return m;
@@ -167,7 +174,7 @@ export class Missiles {
     m.trailT = 0;
     m.closest = Infinity;
     m.inWindow = false;
-    m.breakT = 0;
+    m.breakT = m.bounceT = 0;
     m.needRelease = false;
     m.mesh.visible = true;
     return m;
@@ -205,10 +212,11 @@ export class Missiles {
     m.target = target;
   }
 
-  /** A teammate's flares, for show: missiles after them mostly follow the flares here too. */
-  mateFlares(jet: Jet) {
+  /** A teammate's flares, for show: missiles after them mostly follow the flares here too. `festive`: baubles. */
+  mateFlares(jet: Jet, festive = false) {
     const all: Flare[] = [];
     for (let k = 0; k < BURST_PAIRS; k++) all.push(...this.eject(jet, k));
+    if (festive) all.forEach((f, i) => f.sprite.material.color.set(['#ff3b30', '#35d06a', '#ffd24a'][i % 3]));
     if (!all.length) return;
     for (const m of this.list) {
       if (!m.active || m.mate !== jet || Math.random() > 0.85) continue;
@@ -267,6 +275,7 @@ export class Missiles {
         .addScaledVector(player.right, side * (30 + k * 18))
         .addScaledVector(player.up, -20 - k * 12);
       f.life = FLARE_LIFE;
+      f.sprite.material.color.set('#ffffff');
       f.sprite.visible = true;
       pair.push(f);
     }
@@ -281,6 +290,7 @@ export class Missiles {
     f.vel.copy(e.dir).multiplyScalar(e.speed * 0.5);
     f.vel.y -= 30;
     f.life = 2.4;
+    f.sprite.material.color.set('#ffffff');
     f.sprite.visible = true;
   }
 
@@ -429,6 +439,16 @@ export class Missiles {
         this.fx.trail(tmp.copy(m.pos).addScaledVector(m.dir, -3 - m.trailT), false);
       }
 
+      // Ours glance off whoever we're guarding.
+      m.bounceT -= dt;
+      if (this.ward?.active && m.owner !== 'enemy' && m.bounceT <= 0 && segDist2(segFrom, m.pos, this.ward.pos) < this.ward.radius * this.ward.radius) {
+        m.bounceT = 1;
+        tmp.subVectors(m.pos, this.ward.pos).normalize();
+        if (m.dir.dot(tmp) < 0) m.dir.reflect(tmp);
+        m.dir.addScaledVector(tmp, 0.6).normalize();
+        ev.bounced(m.pos);
+      }
+
       // Detonation checks.
       let boom = false;
       if (m.owner === 'player') {
@@ -444,7 +464,8 @@ export class Missiles {
         const at = m.mate?.pos ?? (m.target?.alive ? m.target.pos : null);
         const fuse = Math.max(s.fuse, m.target?.radius ?? 0);
         if (at && segDist2(segFrom, m.pos, at) < fuse * fuse) {
-          ev.burst(m.pos);
+          if (m.mate && m.mate === this.ward) ev.hitWard(m);
+          else ev.burst(m.pos);
           boom = true;
         }
       } else if (playerAlive && m.chasing === 'player' && segDist2(segFrom, m.pos, player.pos) < s.fuse * s.fuse) {

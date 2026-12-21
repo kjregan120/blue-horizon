@@ -46,8 +46,23 @@ export interface HudState {
   sight: THREE.Vector3;
   /** Where the mouse points, or null when it isn't steering. */
   aim: THREE.Vector3 | null;
+  /** Someone to guard, and where they're going next. */
+  ward: Ward | null;
   /** Teammates in sight; empty in solo play. */
   mates: Mate[];
+}
+
+export interface Ward {
+  name: string;
+  /** After the name in the sky: whether his magic is ready. */
+  tag: string;
+  pos: THREE.Vector3;
+  /** 1 = fine, 0 = they've had enough. */
+  cheer: number;
+  /** Being shot at. */
+  chased: boolean;
+  stop: THREE.Vector3 | null;
+  stopName: string;
 }
 
 /** A teammate in the air. */
@@ -475,6 +490,55 @@ export class Hud {
     this.banner(s.message, s.messageAlpha, u);
   }
 
+  /** The one we're guarding, and their next stop: always findable, on screen or off. */
+  private drawWard(g: Ward, camera: THREE.PerspectiveCamera, u: number) {
+    const { ctx, w, h } = this;
+    const mark = (pos: THREE.Vector3, color: string, label: string, ring: boolean) => {
+      const at = this.toScreen(pos, camera);
+      const dist = pos.distanceTo(camera.position);
+      ctx.save();
+      ctx.fillStyle = ctx.strokeStyle = color;
+      ctx.textAlign = 'center';
+      ctx.font = `bold ${Math.round(9 * u)}px ui-monospace, monospace`;
+      const edge = 40 * u;
+      if (at.front && at.x > 0 && at.x < w && at.y > 0 && at.y < h) {
+        const r = Math.min(60 * u, Math.max(13 * u, (24 * this.focal(camera)) / Math.max(dist, 1)));
+        ctx.beginPath();
+        if (ring) ctx.arc(at.x, at.y, r, 0, Math.PI * 2);
+        else {
+          ctx.moveTo(at.x, at.y - 9 * u);
+          ctx.lineTo(at.x + 6 * u, at.y - 3 * u);
+          ctx.lineTo(at.x + 6 * u, at.y + 5 * u);
+          ctx.lineTo(at.x - 6 * u, at.y + 5 * u);
+          ctx.lineTo(at.x - 6 * u, at.y - 3 * u);
+          ctx.closePath();
+        }
+        ctx.stroke();
+        ctx.fillText(`${label} · ${(dist / 1000).toFixed(1)}`, at.x, at.y - (ring ? r : 9 * u) - 8 * u);
+      } else if (ring) {
+        // Off screen: an arrow at the edge, named.
+        const k = at.front ? 1 : -1;
+        const ang = Math.atan2((at.y - h / 2) * k, (at.x - w / 2) * k);
+        const t = Math.min((w / 2 - edge) / Math.abs(Math.cos(ang) || 1e-6), (h / 2 - (Math.sin(ang) > 0 ? 74 * u : edge)) / Math.abs(Math.sin(ang) || 1e-6));
+        const x = w / 2 + Math.cos(ang) * t;
+        const y = h / 2 + Math.sin(ang) * t;
+        ctx.fillText(label, THREE.MathUtils.clamp(x - Math.cos(ang) * 30 * u, 40 * u, w - 40 * u), y - Math.sin(ang) * 18 * u);
+        ctx.translate(x, y);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(14 * u, 0);
+        ctx.lineTo(-7 * u, -9 * u);
+        ctx.lineTo(-7 * u, 9 * u);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+    if (g.stop) mark(g.stop, WINDOW, g.stopName, false);
+    const blink = g.chased && Math.floor(performance.now() / 160) % 2 === 0;
+    mark(g.pos, blink ? RED : GOLD, g.name + g.tag, true);
+  }
+
   draw(s: HudState) {
     const { ctx, w, h } = this;
     const p = s.player;
@@ -715,6 +779,8 @@ export class Hud {
     }
     ctx.fillStyle = GREEN;
 
+    if (s.ward) this.drawWard(s.ward, s.camera, u);
+
     // ---- radar (top-left) ----
     const rr = 38 * u;
     const rcx = rr + 14 * u + safeLeft();
@@ -756,6 +822,10 @@ export class Hud {
         ctx.fill();
       } else ctx.fillRect(rcx + rx * rr - (ds / 2) * u, rcy + ry * rr - (ds / 2) * u, ds * u, ds * u);
     };
+    if (s.ward) {
+      if (s.ward.stop) blip(s.ward.stop, 6, WINDOW);
+      blip(s.ward.pos, 7, GOLD, true);
+    }
     for (const t of s.mates) blip(t.pos, 5, t.color, true);
     for (const e of s.enemies) {
       if (!e.alive) continue;
@@ -882,8 +952,8 @@ export class Hud {
         ctx.fillText(label, cx - barW / 2 - 4 * u, y);
       };
       bar(py - 1 * u, 'ARM', s.armor / 100);
-      bar(py + 10 * u, 'FUEL', s.fuel / 100);
-      if (s.fuel < 25 && Math.floor(performance.now() / 300) % 2 === 0) {
+      bar(py + 10 * u, s.ward ? s.ward.name : 'FUEL', s.ward ? s.ward.cheer : s.fuel / 100);
+      if (!s.ward && s.fuel < 25 && Math.floor(performance.now() / 300) % 2 === 0) {
         ctx.fillStyle = RED;
         ctx.textAlign = 'center';
         ctx.font = `bold ${Math.round(11 * u)}px ui-monospace, monospace`;
@@ -933,6 +1003,8 @@ export class Hud {
 }
 
 const ENEMY_BOX = 16;
+const GOLD = 'rgba(255,214,110,0.98)';
+const WINDOW = 'rgba(150,215,255,0.95)';
 const AMBER = 'rgba(255,200,90,0.95)';
 
 let safe = { t: 0, r: 0, l: 0 };

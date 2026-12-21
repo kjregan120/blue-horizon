@@ -44,6 +44,16 @@ export function recordSquad(score: number) {
   return true;
 }
 
+const HOLIDAY_KEY = 'blue-horizon-silent-night';
+
+/** The holiday mission has a best of its own. */
+export const holidayBest = () => Math.max(0, Math.floor(Number(store.get(HOLIDAY_KEY))) || 0);
+export function recordHoliday(score: number) {
+  if (score <= holidayBest()) return false;
+  store.set(HOLIDAY_KEY, String(score));
+  return true;
+}
+
 let runs = load();
 
 export const topRuns = (): readonly Run[] => runs;

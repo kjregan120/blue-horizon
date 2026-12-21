@@ -36,6 +36,9 @@ export class Guns {
   onBurst: (at: THREE.Vector3) => void = () => {};
   /** Height of the ground under a point; set by the game. */
   ground: (x: number, z: number) => number = () => 0;
+  /** Someone under guard: rounds bounce off. */
+  ward: { pos: THREE.Vector3; radius: number; active: boolean } | null = null;
+  onBounce: (at: THREE.Vector3) => void = () => {};
   private cool = 0;
   private side = 1;
 
@@ -114,6 +117,20 @@ export class Guns {
           hit = true;
           onHit(e, b.pos);
           break;
+        }
+      }
+      if (b.life > 0 && this.ward?.active) {
+        toC.subVectors(this.ward.pos, b.prev);
+        const t = THREE.MathUtils.clamp(toC.dot(seg) / len2, 0, 1);
+        toC.copy(b.prev).addScaledVector(seg, t).sub(this.ward.pos);
+        if (toC.lengthSq() < this.ward.radius * this.ward.radius) {
+          toC.normalize();
+          if (b.vel.dot(toC) < 0) {
+            b.vel.reflect(toC).multiplyScalar(0.7);
+            b.pos.copy(this.ward.pos).addScaledVector(toC, this.ward.radius);
+            b.life = Math.min(b.life, 0.35);
+            this.onBounce(b.pos);
+          }
         }
       }
       if (b.pos.y < 0 || (b.pos.y < MAX_HEIGHT && b.pos.y < this.ground(b.pos.x, b.pos.z))) b.life = 0;

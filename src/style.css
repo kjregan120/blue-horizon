@@ -231,6 +231,9 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #rs-rows b { color: #a8ffc4; }
 @media (max-height: 420px) { .overlay h2 { font-size: 28px; } #rs-rows { font-size: 12px; gap: 3px; } }
 
+#btn-holiday { margin-top: 10px; background: linear-gradient(90deg, #a81f2b, #1f7a45); border-color: #ffd98a; color: #fff6dc; letter-spacing: 0.14em; }
+#btn-holiday[hidden], #lo-back[hidden], #missions[hidden] { display: none; }
+
 /* ---------- settings and best runs ---------- */
 .panel { background: rgba(5, 16, 32, 0.88); z-index: 5; gap: 8px; }
 .panel h2 { font-size: 24px; margin-bottom: 4px; }

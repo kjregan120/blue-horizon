@@ -132,3 +132,62 @@ export class Storm {
     this.bolt.geometry.setIndex(idx);
   }
 }
+
+const FLAKES = 1500;
+const SNOW_BOX = 90;
+
+/** Snow drifting past the jet: short streaks at speed, so it still reads as flakes. */
+export class Snow {
+  private flakes: THREE.LineSegments;
+  private mat: THREE.ShaderMaterial;
+  private fallen = 0;
+
+  constructor(scene: THREE.Scene) {
+    const pos = new Float32Array(FLAKES * 6);
+    const tail = new Float32Array(FLAKES * 2);
+    for (let i = 0; i < FLAKES; i++) {
+      for (let k = 0; k < 3; k++) pos[i * 6 + k] = pos[i * 6 + 3 + k] = Math.random() * SNOW_BOX;
+      tail[i * 2 + 1] = 1;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aTail', new THREE.BufferAttribute(tail, 1));
+    this.mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { uCam: { value: new THREE.Vector3() }, uStreak: { value: new THREE.Vector3() }, uFall: { value: 0 }, uBox: { value: SNOW_BOX } },
+      vertexShader: /* glsl */ `
+        attribute float aTail;
+        uniform vec3 uCam; uniform vec3 uStreak; uniform float uFall; uniform float uBox;
+        varying float vA;
+        void main() {
+          vec3 sway = vec3(sin(uFall * 0.4 + position.y), 0.0, cos(uFall * 0.3 + position.x)) * 1.5;
+          vec3 rel = mod(position + sway - vec3(0.0, uFall, 0.0) - uCam, uBox) - uBox * 0.5;
+          float d = length(rel);
+          vA = (1.0 - smoothstep(uBox * 0.2, uBox * 0.5, d)) * smoothstep(3.0, 12.0, d);
+          gl_Position = projectionMatrix * viewMatrix * vec4(uCam + rel + uStreak * aTail, 1.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vA;
+        void main() { gl_FragColor = vec4(0.95, 0.97, 1.0, vA * 0.75); }`,
+    });
+    this.flakes = new THREE.LineSegments(geo, this.mat);
+    this.flakes.frustumCulled = false;
+    this.flakes.renderOrder = 10;
+    this.flakes.visible = false;
+    scene.add(this.flakes);
+  }
+
+  set(on: boolean) {
+    this.flakes.visible = on;
+  }
+
+  update(dt: number, camera: THREE.PerspectiveCamera, vel: THREE.Vector3) {
+    if (!this.flakes.visible) return;
+    this.fallen = (this.fallen + 7 * dt) % (SNOW_BOX * 20);
+    const u = this.mat.uniforms;
+    u.uCam.value.copy(camera.position);
+    u.uFall.value = this.fallen;
+    u.uStreak.value.copy(vel).setY(vel.y + 7).multiplyScalar(0.0045);
+  }
+}

@@ -21,9 +21,10 @@ export interface Mood {
   fogNear: number;
   fogFar: number;
   storm: boolean;
+  snow?: boolean;
 }
 
-export type MoodName = 'noon' | 'sunset' | 'night' | 'storm';
+export type MoodName = 'noon' | 'sunset' | 'night' | 'storm' | 'silent';
 
 export const MOODS: Record<MoodName, Mood> = {
   noon: {
@@ -43,6 +44,13 @@ export const MOODS: Record<MoodName, Mood> = {
     sun: '#c2d4ff', sunPower: 1.7, skyLight: '#7d9ad6', groundLight: '#1c2840', fill: 1.25,
     deep: '#06101f', glow: ['#6f90d8', 0.3], disc: ['#eef3ff', 1.4], glitter: ['#b9ceff', 1.1], discEdge: 0.9991,
     stars: 1, cloudLit: '#55698f', cloudShade: '#283753', fogNear: 900, fogFar: 7000, storm: false,
+  },
+  // A clear, bright winter's night: moonlight on snow.
+  silent: {
+    horizon: '#31497a', zenith: '#070d24', sunDir: [0.38, 0.4, -0.83],
+    sun: '#d4e0ff', sunPower: 2, skyLight: '#93addf', groundLight: '#28365a', fill: 1.5,
+    deep: '#081428', glow: ['#7f9ce0', 0.35], disc: ['#f6f8ff', 1.6], glitter: ['#c4d6ff', 1.2], discEdge: 0.998,
+    stars: 1, cloudLit: '#6d82ad', cloudShade: '#33446a', fogNear: 1100, fogFar: 7600, storm: false, snow: true,
   },
   storm: {
     horizon: '#66737f', zenith: '#2b3540', sunDir: [-0.3, 0.7, -0.64],
