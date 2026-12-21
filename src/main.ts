@@ -16,6 +16,7 @@ import { Terrain } from './terrain';
 import { store } from './store';
 import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty';
 import { saveSettings, settings } from './settings';
+import { ChaseView } from './view';
 import { recordRun, recordSquad, squadBest, topRuns } from './scores';
 import { Pilot, RESPAWN_SHIELD } from './pilot';
 import { Net, numbers, type Msg } from './net';
@@ -1642,6 +1643,13 @@ addEventListener('keydown', (e) => {
 function syncMouse() {
   input.mouse.want((state === 'flight' || state === 'down') && pauseEl.hidden && !panel && settings.mouse === 'fly' && !document.hidden);
 }
+input.onView = () => {
+  if (state !== 'flight' || !pauseEl.hidden || (phase !== 'leg' && phase !== 'boss')) return;
+  settings.view = settings.view === 'chase' ? 'cockpit' : 'chase';
+  saveSettings();
+  sound.ui();
+  flash(settings.view === 'chase' ? 'OUTSIDE VIEW' : 'COCKPIT', 1);
+};
 let mouseLostAt = -1e9;
 // Esc gives the mouse back to the browser, which may keep the key press to itself.
 input.mouse.onLost = () => {
@@ -1735,6 +1743,12 @@ function autopilot() {
   return attract;
 }
 const drogue = new THREE.Vector3();
+const chase = new ChaseView();
+let outside = false; // this picture is from behind the jet
+const sight = new THREE.Vector3();
+let sightAt = 800; // metres ahead; the guns meet at 800
+const wreck = new THREE.Vector3();
+let wreckGone = false;
 /** How much of the jet's bank the view leaves out, 0..1. */
 let unlean = 0;
 const toBandit = new THREE.Vector3();
@@ -1982,9 +1996,21 @@ function step(now: number) {
   camera.quaternion.copy(player.quat);
   // With the mouse, the horizon stays flatter: right on the desk is right on the screen.
   unlean += ((state === 'flight' && input.aiming ? 0.6 : 0) - unlean) * Math.min(1, dt * 5);
-  const viewRoll = player.roll * (1 - unlean);
+  let viewRoll = player.roll * (1 - unlean);
   if (unlean > 0.001) camera.rotateZ(-player.roll * unlean);
-  showJet.visible = menu;
+  // Outside view: in a fight, and to see your own jet go down. Refuelling and landing need the cockpit.
+  outside = settings.view === 'chase' ? combatHud || (state === 'down' && !crashed && outside) : false;
+  if (outside && state === 'flight') {
+    chase.place(camera, player, dt, calmMotion ? 0 : rush, groundAt);
+    viewRoll = chase.roll;
+    showJet.position.copy(player.pos);
+    showJet.quaternion.copy(player.quat);
+    burner.scale.setScalar((player.boosting ? 3.8 : 2.4) + Math.random() * 0.5);
+    if (Math.abs(player.roll) > 0.6) fx.wingtips(player.pos, player.right, player.fwd, player.speed * dt, 0.5, 0.7);
+    wreckGone = false;
+  } else if (!outside) chase.cut();
+  // Blink while shielded, like teammates do.
+  showJet.visible = menu || (outside && !wreckGone && (state === 'down' || me.shield <= 0 || Math.floor(time * 8) % 2 === 0));
   if (menu) {
     // Outside view: drift slowly around the jet, always above the ground.
     showJet.position.copy(player.pos);
@@ -2011,6 +2037,24 @@ function step(now: number) {
       camera.position.y = Math.max(crashAt.y + 45, groundAt(camera.position.x, camera.position.z) + 20);
       camera.lookAt(crashAt.x, crashAt.y + 12, crashAt.z);
       fx.trail(drogue.copy(crashAt).setY(crashAt.y + Math.random() * 30), true);
+    } else if (outside) {
+      const t = 3.2 - downTimer;
+      wreck.copy(player.pos).addScaledVector(player.fwd, player.speed * 0.6 * t);
+      wreck.y -= 40 * t * t;
+      if (!wreckGone && wreck.y < groundAt(wreck.x, wreck.z) + 5) {
+        wreckGone = true;
+        fx.explode(wreck, new THREE.Vector3(0, 30, 0), 1.8);
+        sound.explosion(400);
+      }
+      if (!wreckGone) {
+        showJet.position.copy(wreck);
+        showJet.quaternion.copy(player.quat);
+        showJet.rotateX(-Math.min(1.1, deathSpin * 0.6));
+        showJet.rotateZ(deathSpin * 2.5);
+        fx.trail(wreck, true);
+      }
+      chase.watchFall(camera, player, showJet.position, t, dt, groundAt);
+      viewRoll = 0;
     } else {
       camera.rotateZ(deathSpin);
       camera.rotateX(-deathSpin * 0.35);
@@ -2037,6 +2081,11 @@ function step(now: number) {
     camera.rotateY((Math.random() - 0.5) * 0.01 * buzz);
   }
   world.update(time, camera, menu ? 0 : -viewRoll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
+
+  // Lay the sights where the rounds will be at the target's distance.
+  sightAt += ((outside ? targetRange() : 800) - sightAt) * Math.min(1, dt * 8);
+  sight.copy(player.pos).addScaledVector(player.fwd, sightAt);
+  camera.updateMatrixWorld();
 
   if (!document.hidden) {
     renderer.render(scene, camera);
@@ -2081,6 +2130,7 @@ function step(now: number) {
       glare: calmMotion ? 0 : glare,
       popups,
       roll: viewRoll,
+      sight,
       aim: input.aiming ? input.mouse.dir : null,
       mates: wingmen.list.filter((t) => t.visible),
     });
@@ -2088,6 +2138,24 @@ function step(now: number) {
   } else {
     hud.clear();
   }
+}
+
+/** How far away the bandit in the sights is; 800 m (where the guns meet) when there's none. */
+function targetRange() {
+  let best = 0.1; // radians off the nose
+  let range = 800;
+  for (const e of targets) {
+    if (!e.alive) continue;
+    toBandit.subVectors(e.pos, player.pos);
+    const d = toBandit.length();
+    if (d > 1800) continue;
+    const off = player.fwd.angleTo(toBandit);
+    if (off < best) {
+      best = off;
+      range = Math.max(150, d);
+    }
+  }
+  return range;
 }
 
 /** Top-right line: how far along the fight is. */

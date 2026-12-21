@@ -9,6 +9,7 @@ const GREEN_DIM = 'rgba(130,255,170,0.45)';
 const RED = 'rgba(255,110,90,0.95)';
 const v = new THREE.Vector3();
 const rel = new THREE.Vector3();
+const ahead = new THREE.Vector3();
 
 export interface HudState {
   player: Player;
@@ -41,6 +42,8 @@ export interface HudState {
   popups: Popup[];
   /** How far the view leans (the jet's roll, or less when the mouse flies). */
   roll: number;
+  /** The point the guns are laid on: the sights go there, wherever the camera is. */
+  sight: THREE.Vector3;
   /** Where the mouse points, or null when it isn't steering. */
   aim: THREE.Vector3 | null;
   /** Teammates in sight; empty in solo play. */
@@ -480,6 +483,11 @@ export class Hud {
     const cy = h / 2;
     const f = (h / 2) / Math.tan(THREE.MathUtils.degToRad(s.camera.fov / 2));
 
+    // Screen centre from the cockpit; from outside, a little off it.
+    const { x: gx, y: gy } = this.toScreen(s.sight, s.camera);
+    const reach = s.sight.distanceTo(p.pos);
+    s.camera.getWorldDirection(ahead);
+
     ctx.clearRect(0, 0, w, h);
     if (s.glare > 0) {
       ctx.fillStyle = `rgba(255,240,215,${Math.min(0.35, s.glare)})`;
@@ -503,9 +511,9 @@ export class Hud {
     // ---- pitch ladder (rotates with the horizon) ----
     ctx.save();
     ctx.beginPath();
-    ctx.rect(cx - 120 * u, cy - 110 * u, 240 * u, 220 * u);
+    ctx.rect(gx - 120 * u, gy - 110 * u, 240 * u, 220 * u);
     ctx.clip();
-    ctx.translate(cx, cy);
+    ctx.translate(gx, gy);
     ctx.rotate(s.roll);
     ctx.font = `${Math.round(9 * u)}px ui-monospace, monospace`;
     for (let deg = -80; deg <= 80; deg += 10) {
@@ -540,16 +548,16 @@ export class Hud {
 
     // ---- gun cross ----
     ctx.beginPath();
-    ctx.arc(cx, cy, 11 * u, 0, Math.PI * 2);
-    ctx.moveTo(cx - 22 * u, cy);
-    ctx.lineTo(cx - 11 * u, cy);
-    ctx.moveTo(cx + 11 * u, cy);
-    ctx.lineTo(cx + 22 * u, cy);
-    ctx.moveTo(cx, cy - 22 * u);
-    ctx.lineTo(cx, cy - 11 * u);
+    ctx.arc(gx, gy, 11 * u, 0, Math.PI * 2);
+    ctx.moveTo(gx - 22 * u, gy);
+    ctx.lineTo(gx - 11 * u, gy);
+    ctx.moveTo(gx + 11 * u, gy);
+    ctx.lineTo(gx + 22 * u, gy);
+    ctx.moveTo(gx, gy - 22 * u);
+    ctx.lineTo(gx, gy - 11 * u);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(cx, cy, 1.6 * u, 0, Math.PI * 2);
+    ctx.arc(gx, gy, 1.6 * u, 0, Math.PI * 2);
     ctx.fill();
     if (s.hitMarker > 0) {
       ctx.save();
@@ -558,8 +566,8 @@ export class Hud {
       const b = 24 * u;
       ctx.beginPath();
       for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        ctx.moveTo(cx + sx * a, cy + sy * a);
-        ctx.lineTo(cx + sx * b, cy + sy * b);
+        ctx.moveTo(gx + sx * a, gy + sy * a);
+        ctx.lineTo(gx + sx * b, gy + sy * b);
       }
       ctx.stroke();
       ctx.restore();
@@ -567,9 +575,11 @@ export class Hud {
 
     // ---- mouse: where the nose is heading ----
     if (s.aim) {
-      const a = this.toScreen(rel.copy(s.camera.position).addScaledVector(s.aim, 1000), s.camera);
+      const a = this.toScreen(rel.copy(p.pos).addScaledVector(s.aim, reach), s.camera);
       const r = 17 * u;
-      const d = Math.hypot(a.x - cx, a.y - cy);
+      a.x = THREE.MathUtils.clamp(a.x, r, w - r);
+      a.y = THREE.MathUtils.clamp(a.y, r, h - r);
+      const d = Math.hypot(a.x - gx, a.y - gy);
       ctx.save();
       ctx.strokeStyle = 'rgba(255,255,255,0.9)';
       ctx.beginPath();
@@ -577,11 +587,11 @@ export class Hud {
       ctx.stroke();
       if (d > r + 26 * u) {
         // A faint line from the gun cross shows which way the jet is turning.
-        const nx = (a.x - cx) / d;
-        const ny = (a.y - cy) / d;
+        const nx = (a.x - gx) / d;
+        const ny = (a.y - gy) / d;
         ctx.strokeStyle = 'rgba(255,255,255,0.3)';
         ctx.beginPath();
-        ctx.moveTo(cx + nx * 24 * u, cy + ny * 24 * u);
+        ctx.moveTo(gx + nx * 24 * u, gy + ny * 24 * u);
         ctx.lineTo(a.x - nx * r, a.y - ny * r);
         ctx.stroke();
       }
@@ -641,7 +651,7 @@ export class Hud {
       if (!e.alive) continue;
       rel.subVectors(e.pos, cam.position);
       const dist = rel.length();
-      const inFront = rel.dot(p.fwd) > 0;
+      const inFront = rel.dot(ahead) > 0;
       v.copy(e.pos).project(cam);
       const x = (v.x * 0.5 + 0.5) * w;
       const y = (-v.y * 0.5 + 0.5) * h;
@@ -808,14 +818,14 @@ export class Hud {
     ctx.strokeStyle = GREEN_DIM;
     ctx.setLineDash([3 * u, 5 * u]);
     ctx.beginPath();
-    ctx.arc(cx, cy, Math.tan(s.lockCone) * f, 0, Math.PI * 2);
+    ctx.arc(gx, gy, Math.tan(s.lockCone) * f, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
 
     // ---- inbound missiles ----
     for (const m of s.threats) {
       rel.subVectors(m.pos, cam.position);
-      const inFront = rel.dot(p.fwd) > 0;
+      const inFront = rel.dot(ahead) > 0;
       v.copy(m.pos).project(cam);
       const x = (v.x * 0.5 + 0.5) * w;
       const y = (-v.y * 0.5 + 0.5) * h;
@@ -839,7 +849,7 @@ export class Hud {
         }
         const ang = Math.atan2(dy * h, dx * w);
         const ring = 70 * u;
-        ctx.translate(cx + Math.cos(ang) * ring, cy + Math.sin(ang) * ring);
+        ctx.translate(gx + Math.cos(ang) * ring, gy + Math.sin(ang) * ring);
         ctx.rotate(ang);
         ctx.beginPath();
         ctx.moveTo(16 * u, 0);

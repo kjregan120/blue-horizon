@@ -14,6 +14,8 @@ export interface Settings {
   mouse: 'fly' | 'off';
   mouseUp: 'climb' | 'dive';
   mouseSpeed: number;
+  /** From the cockpit, or from behind the jet. Switched while flying. */
+  view: 'cockpit' | 'chase';
   picture: 'auto' | 'high' | 'medium' | 'low';
   /** Picked on the mission screen, remembered for next time. */
   difficulty: DifficultyName;
@@ -25,13 +27,14 @@ const CHOICES = {
   stickUp: ['climb', 'dive'],
   mouse: ['fly', 'off'],
   mouseUp: ['climb', 'dive'],
+  view: ['cockpit', 'chase'],
   picture: ['auto', 'high', 'medium', 'low'],
   difficulty: ['easy', 'normal', 'hard'],
 } as const;
 
 /** Saved values are checked one by one: a bad or old entry falls back to its default. */
 function load(): Settings {
-  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', mouse: 'fly', mouseUp: 'climb', mouseSpeed: 5, picture: 'auto', difficulty: 'normal' };
+  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', mouse: 'fly', mouseUp: 'climb', mouseSpeed: 5, view: 'cockpit', picture: 'auto', difficulty: 'normal' };
   let saved: Record<string, unknown> | null = null;
   try {
     saved = JSON.parse(store.get(KEY) ?? 'null');

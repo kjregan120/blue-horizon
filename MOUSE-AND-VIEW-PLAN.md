@@ -1,7 +1,7 @@
 # Blue Horizon — Mouse Flying and Outside View Plan
 
 **Goal:** two ideas from the first squad flight: aim and shoot with the mouse, and a view from behind your own jet.
-**Status:** plan agreed 2026-12-20; steps V1 and V2 next.
+**Status:** V1–V4 built and tested on this PC; V1 and V2 liked by the owner. Next: owner tries the outside view, then V5.
 **Server:** no change. Everything is in the game's page, and the messages between pilots stay the same.
 
 ---

@@ -11,7 +11,7 @@ const DEG = 180 / Math.PI;
  * Phones: floating joystick on the left half, GUN / BOOST buttons on the right.
  * Or tilt: turn the phone like a wheel to bank, lean its top toward you to climb.
  * Mouse: the jet follows an aim circle (aim.ts); left guns, right missile, wheel press flare.
- * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost, hold C to check six.
+ * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost, hold C to check six, V view.
  */
 export class Input {
   x = 0;
@@ -20,6 +20,8 @@ export class Input {
   boost = false;
   /** Tightens a turn without climbing; only the mouse uses it. */
   pull = 0;
+  /** The VIEW button or V: cockpit or outside. */
+  onView: () => void = () => {};
   readonly mouse = new MouseAim(document.getElementById('game')!, document.getElementById('mouse-hint')!);
   /** Tilt steering was set level again by a tap on the left side. */
   onRecenter: (() => void) | null = null;
@@ -61,6 +63,7 @@ export class Input {
       if (!onControl && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
       if (!e.repeat && (e.code === 'KeyF' || e.code === 'KeyL')) this.missileQueued = true;
       if (!e.repeat && (e.code === 'KeyR' || e.code === 'Semicolon')) this.flareQueued = true;
+      if (!e.repeat && !(e.target instanceof HTMLInputElement) && e.code === 'KeyV') this.onView();
       this.keys.add(e.code);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -81,6 +84,7 @@ export class Input {
     this.holdButton('btn-boost', (v) => (this.boostTouch = v));
     this.holdButton('btn-missile', (v) => { if (v) this.missileQueued = true; });
     this.holdButton('btn-flare', (v) => { if (v) this.flareQueued = true; });
+    this.holdButton('btn-view', (v) => { if (v) this.onView(); });
     this.holdButton('btn-six', (v) => { if (v) this.setSix(!this.sixTouch); });
     addEventListener('contextmenu', (e) => e.preventDefault());
   }

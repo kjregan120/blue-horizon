@@ -171,14 +171,17 @@ export class MouseAim {
     }
     this.gx = this.gy = 0;
 
-    if (this.fresh) {
+    const started = this.fresh;
+    if (started) {
       this.fresh = false;
-      this.dir.copy(player.fwd);
+      // From the angles: after a restart, fwd is a frame behind them.
+      const c = Math.cos(player.pitch);
+      this.dir.set(-Math.sin(player.heading) * c, Math.sin(player.pitch), -Math.cos(player.heading) * c);
     }
     // Along the horizon, so a long pull to the right is a level turn and not a dive.
     // (The view leans less while the mouse flies, so this still looks like right.)
     this.turn(-(dx * k) / Math.max(0.35, Math.sqrt(1 - this.dir.y * this.dir.y)), -dy * k);
-    const off = this.dir.angleTo(player.fwd);
+    const off = started ? 0 : this.dir.angleTo(player.fwd);
     if (off > LOST) {
       this.dir.copy(player.fwd);
     } else if (off > CONE) {
