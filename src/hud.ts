@@ -90,6 +90,38 @@ export class Hud {
     this.ctx.clearRect(0, 0, this.w, this.h);
   }
 
+  /**
+   * Where the rear-view window sits, in CSS pixels from the top left: under
+   * the heading tape, like a mirror on the canopy bow. `open` (0..1) slides it
+   * down from the top edge of the box.
+   */
+  mirrorRect(open: number) {
+    const u = Math.min(this.w, this.h) / 400;
+    const mw = Math.min(200 * u, this.w * 0.5);
+    const mh = mw / 2.6;
+    return { x: this.w / 2 - mw / 2, y: 40 * u + safeTop(), w: mw, h: Math.max(1, Math.round(mh * open)), full: mh };
+  }
+
+  /** A frame and label round the rear-view window. */
+  drawMirror(open: number) {
+    if (open <= 0) return;
+    const { ctx } = this;
+    const r = this.mirrorRect(open);
+    const u = Math.min(this.w, this.h) / 400;
+    ctx.clearRect(r.x, r.y, r.w, r.h); // keep the pitch ladder off the glass
+    ctx.save();
+    ctx.strokeStyle = GREEN;
+    ctx.lineWidth = Math.max(1, 1.5 * u);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    if (open > 0.9) {
+      ctx.fillStyle = GREEN;
+      ctx.textAlign = 'left';
+      ctx.font = `bold ${Math.round(8 * u)}px ui-monospace, monospace`;
+      ctx.fillText('SIX', r.x + 4 * u, r.y + 10 * u);
+    }
+    ctx.restore();
+  }
+
   /** Just a centered message, for when the instruments are gone (shot down). */
   drawMessage(text: string, alpha: number) {
     const { ctx, w, h } = this;

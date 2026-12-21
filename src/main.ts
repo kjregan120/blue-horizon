@@ -142,6 +142,12 @@ let crashed = false; // flew into something: watch it from outside
 const crashAt = new THREE.Vector3();
 const crashDir = new THREE.Vector3();
 let missileSide = 1;
+// Rear view: opens when you pop flares so you can watch them work.
+const rearCam = new THREE.PerspectiveCamera(38, 2.6, 1, 6000);
+const MIRROR_MIN = 2.4; // seconds open at the least
+const MIRROR_MAX = 5; // and at the most, however long missiles chase the flares
+let mirrorAge = -1; // seconds since flares opened it; below 0 when shut
+let mirrorOpen = 0; // 0..1, eased
 let rammed = 0; // seconds until touching the command jet hurts again
 
 // Feedback
@@ -1040,7 +1046,9 @@ function frame(now: number) {
     return;
   }
   time += dt;
-  watchFrameRate(realDt);
+  // The rear view draws the world a second time for a few seconds: that's not
+  // a reason to lower the picture for the rest of the session.
+  if (mirrorOpen <= 0) watchFrameRate(realDt);
 
   input.update(dt);
   const wantMissile = input.takeMissile();
@@ -1114,6 +1122,7 @@ function frame(now: number) {
           missiles.dropFlares(player);
           flaresLeft--;
           sound.flare();
+          mirrorAge = 0;
         } else {
           flash('NO FLARES', 1.2);
           sound.empty();
@@ -1150,6 +1159,10 @@ function frame(now: number) {
       award(50 * missiles.shaken * Math.max(1, wave));
       missiles.shaken = 0;
       flash('EVADED', 1.2);
+    }
+    if (missiles.decoyed > 0) {
+      missiles.decoyed = 0;
+      flash('DECOYED', 1.2);
     }
 
     if (state === 'down') {
@@ -1268,6 +1281,7 @@ function frame(now: number) {
   world.update(time, camera, menu ? 0 : -player.roll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
 
   renderer.render(scene, camera);
+  renderMirror(dt, combatHud);
 
   messageAlpha = Math.max(0, messageAlpha - dt);
   hitMarker = Math.max(0, hitMarker - dt);
@@ -1304,10 +1318,50 @@ function frame(now: number) {
       glare: calmMotion ? 0 : glare,
       popups,
     });
+    hud.drawMirror(mirrorOpen);
   } else {
     hud.clear();
   }
 }
+
+/** The view behind the jet, drawn into a small window over the cockpit view. */
+function renderMirror(dt: number, show: boolean) {
+  if (mirrorAge >= 0) {
+    mirrorAge += dt;
+    if (!show || mirrorAge > MIRROR_MAX || (mirrorAge > MIRROR_MIN && !missiles.flaresBurning())) mirrorAge = -1;
+  }
+  if (!show) input.setSix(false);
+  // Open while flares are working, or for as long as the player looks back.
+  const want = mirrorAge >= 0 || (show && input.lookBack);
+  mirrorOpen = THREE.MathUtils.clamp(mirrorOpen + (want ? dt : -dt) * 6, 0, 1);
+  if (mirrorOpen <= 0) return;
+  // Just ahead of and above the nose, looking back past your own jet.
+  rearCam.position.copy(player.pos).addScaledVector(player.fwd, 22).addScaledVector(player.up, 5);
+  rearCam.quaternion.copy(player.quat);
+  rearCam.rotateY(Math.PI);
+  rearCam.rotateX(-0.1);
+  const r = hud.mirrorRect(mirrorOpen);
+  if (rearCam.aspect !== r.w / r.full) {
+    rearCam.aspect = r.w / r.full;
+    rearCam.updateProjectionMatrix();
+  }
+  // Show the jet itself only for this render.
+  showJet.visible = true;
+  showJet.position.copy(player.pos);
+  showJet.quaternion.copy(player.quat);
+  burner.scale.setScalar((player.boosting ? 3.4 : 2.2) + Math.random() * 0.5);
+  const full = renderer.getSize(mirrorSize);
+  const y = full.y - r.y - r.full; // WebGL counts up from the bottom
+  // Slide down from the top edge: the view keeps its full size, the window clips it.
+  renderer.setViewport(r.x, y, r.w, r.full);
+  renderer.setScissor(r.x, y + r.full - r.h, r.w, r.h);
+  renderer.setScissorTest(true);
+  renderer.render(scene, rearCam);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, full.x, full.y);
+  showJet.visible = false;
+}
+const mirrorSize = new THREE.Vector2();
 requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {

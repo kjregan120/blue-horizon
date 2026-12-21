@@ -49,6 +49,10 @@ export interface Missile {
 }
 
 const NEG_Z = new THREE.Vector3(0, 0, -1);
+const FLARE_POOL = 30;
+const BURST_PAIRS = 3; // a burst is this many pairs...
+const BURST_GAP = 0.15; // ...this many seconds apart
+const FLARE_LIFE = 5;
 const DECOY_RANGE = 420; // metres: an ace drops flares when a missile gets this close
 const TRAIL_STEP = 9; // metres between smoke puffs
 const OVERSHOOT_RANGE = 260;
@@ -82,6 +86,12 @@ export class Missiles {
   flares: Flare[] = [];
   /** Missiles dodged by a break turn since the last read (for feedback). */
   shaken = 0;
+  /** Enemy missiles that blew up on a flare since the last read (for feedback). */
+  decoyed = 0;
+  /** Pairs of flares still to come in the current burst, and time to the next pair. */
+  private burstLeft = 0;
+  private burstT = 0;
+  private burstPair = 0;
   /** Height of the ground under a point; set by the game. */
   ground: (x: number, z: number) => number = () => 0;
   /** The loadout picked before the mission. */
@@ -119,7 +129,7 @@ export class Missiles {
         age: 0, active: false, target: null, chasing: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, needRelease: false, mesh: g,
       });
     }
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < FLARE_POOL; i++) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: flareTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
       sprite.visible = false;
       sprite.scale.setScalar(9);
@@ -163,26 +173,46 @@ export class Missiles {
     return m;
   }
 
-  /** Eject a pair of flares; each enemy missile chasing the player is likely to bite. */
+  /**
+   * Start a burst of flares: pairs fanning out behind the jet a moment apart.
+   * Each enemy missile chasing the player is likely to bite on the first pair.
+   */
   dropFlares(player: Player) {
-    const pair: Flare[] = [];
-    for (const side of [-1, 1]) {
-      const f = this.flares.find((x) => x.life <= 0);
-      if (!f) break;
-      f.pos.copy(player.pos).addScaledVector(player.up, -3).addScaledVector(player.fwd, -6);
-      f.vel.copy(player.fwd).multiplyScalar(player.speed * 0.55)
-        .addScaledVector(player.right, side * 35)
-        .addScaledVector(player.up, -25);
-      f.life = 3.2;
-      f.sprite.visible = true;
-      pair.push(f);
-    }
+    this.burstLeft = BURST_PAIRS;
+    this.burstPair = 0;
+    this.burstT = 0;
+    const pair = this.ejectPair(player);
     if (!pair.length) return;
     for (const m of this.list) {
       if (m.active && m.owner === 'enemy' && m.chasing === 'player' && Math.random() < 0.85) {
         m.chasing = pair[Math.floor(Math.random() * pair.length)];
       }
     }
+  }
+
+  /** Flares still burning (the rear view stays open while missiles chase them). */
+  flaresBurning() {
+    return this.burstLeft > 0 || this.list.some((m) => m.active && m.owner === 'enemy' && m.chasing !== null && m.chasing !== 'player');
+  }
+
+  private ejectPair(player: Player) {
+    this.burstLeft--;
+    this.burstT = BURST_GAP;
+    const k = this.burstPair++;
+    const pair: Flare[] = [];
+    for (const side of [-1, 1]) {
+      const f = this.flares.find((x) => x.life <= 0);
+      if (!f) break;
+      f.pos.copy(player.pos).addScaledVector(player.up, -3).addScaledVector(player.fwd, -6);
+      // Each pair fans out wider and lower than the one before.
+      f.vel.copy(player.fwd).multiplyScalar(player.speed * 0.6)
+        .addScaledVector(player.right, side * (30 + k * 18))
+        .addScaledVector(player.up, -20 - k * 12);
+      f.life = FLARE_LIFE;
+      f.sprite.visible = true;
+      pair.push(f);
+    }
+    return pair;
   }
 
   /** An ace's decoy: one flare dropped behind and below, for show. */
@@ -208,6 +238,7 @@ export class Missiles {
   }
 
   clear(owner?: Owner) {
+    if (!owner) this.burstLeft = 0;
     for (const m of this.list) {
       if (owner && m.owner !== owner) continue;
       m.active = false;
@@ -216,6 +247,11 @@ export class Missiles {
   }
 
   update(dt: number, player: Player, playerAlive: boolean, enemies: Enemy[], ev: MissileEvents) {
+    if (this.burstLeft > 0) {
+      this.burstT -= dt;
+      if (!playerAlive) this.burstLeft = 0;
+      else if (this.burstT <= 0) this.ejectPair(player);
+    }
     for (const f of this.flares) {
       if (f.life <= 0) continue;
       f.life -= dt;
@@ -223,7 +259,8 @@ export class Missiles {
       f.vel.multiplyScalar(1 - Math.min(1, dt * 0.6));
       f.pos.addScaledVector(f.vel, dt);
       f.sprite.position.copy(f.pos);
-      f.sprite.scale.setScalar(7 + Math.random() * 5);
+      // Burns bright, then gutters out over its last second.
+      f.sprite.scale.setScalar((10 + Math.random() * 7) * Math.min(1, f.life + 0.3));
       if (Math.random() < dt * 25) this.fx.trail(f.pos, false);
       if (f.life <= 0) f.sprite.visible = false;
     }
@@ -339,6 +376,7 @@ export class Missiles {
       } else if (m.chasing && m.chasing !== 'player' && segDist2(segFrom, m.pos, m.chasing.pos) < 100) {
         ev.burst(m.pos);
         boom = true;
+        if (m.owner === 'enemy') this.decoyed++;
       }
       if (!boom && (m.age > s.life || m.pos.y < 2 || (m.pos.y < MAX_HEIGHT && m.pos.y < this.ground(m.pos.x, m.pos.z) + 2))) {
         ev.burst(m.pos);

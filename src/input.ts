@@ -8,7 +8,7 @@ const DEG = 180 / Math.PI;
  * Unified input. `x` = bank (-1 left .. 1 right), `y` = pitch (-1 nose down .. 1 nose up).
  * Phones: floating joystick on the left half, GUN / BOOST buttons on the right.
  * Or tilt: turn the phone like a wheel to bank, lean its top toward you to climb.
- * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost.
+ * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost, hold C to check six.
  */
 export class Input {
   x = 0;
@@ -38,6 +38,9 @@ export class Input {
   private tx = 0;
   private ty = 0;
   private fireTouch = false;
+  /** The SIX button is a toggle on phones: holding a button up top is awkward. */
+  private sixTouch = false;
+  private sixBtn = document.getElementById('btn-six')!;
   private boostTouch = false;
 
   private touchRoot = document.getElementById('touch')!;
@@ -69,7 +72,19 @@ export class Input {
     this.holdButton('btn-boost', (v) => (this.boostTouch = v));
     this.holdButton('btn-missile', (v) => { if (v) this.missileQueued = true; });
     this.holdButton('btn-flare', (v) => { if (v) this.flareQueued = true; });
+    this.holdButton('btn-six', (v) => { if (v) this.setSix(!this.sixTouch); });
     addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  /** Looking back over the tail: C held, or the SIX button switched on. */
+  get lookBack() {
+    return this.keys.has('KeyC') || this.sixTouch;
+  }
+
+  /** Switch the SIX button on or off (off when the fight is over). */
+  setSix(on: boolean) {
+    this.sixTouch = on;
+    this.sixBtn.classList.toggle('on', on);
   }
 
   private showTouch() {

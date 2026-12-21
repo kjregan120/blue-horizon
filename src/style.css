@@ -77,6 +77,15 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   border: 1px solid rgba(160, 255, 190, 0.45); background: rgba(10, 30, 40, 0.3);
   color: rgba(190, 255, 210, 0.9); font: 700 13px/1 system-ui, sans-serif; letter-spacing: 2px;
 }
+#btn-six {
+  position: absolute; pointer-events: auto; touch-action: none;
+  width: 44px; height: 34px; border-radius: 8px;
+  right: calc(env(safe-area-inset-right) + 60px); top: calc(env(safe-area-inset-top) + 66px);
+  border: 1px solid rgba(160, 255, 190, 0.45); background: rgba(10, 30, 40, 0.3);
+  color: rgba(190, 255, 210, 0.9); font: 700 12px/1 system-ui, sans-serif; letter-spacing: 1px;
+}
+#btn-six.on { background: rgba(130, 255, 170, 0.35); color: #fff; border-color: rgba(160, 255, 190, 0.9); }
+#touch.nav #btn-six { display: none; }
 @media (max-height: 380px) {
   #btn-missile { bottom: 140px; width: 68px; height: 68px; }
   #btn-flare { bottom: 106px; }

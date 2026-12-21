@@ -12,6 +12,7 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 | Guns | Right thumb: **GUN** (hold) | Space |
 | Missile | **MSL** (tap; glows when locked) | F |
 | Flares | **FLARE** (tap) | R |
+| Check six (look behind) | **SIX** (tap on, tap off) | hold C |
 | Boost | **BOOST** (hold) | Shift |
 | Pause | **II** (top right) | Esc / P |
 | Sound on / off | Button on the title and pause screens | M |
