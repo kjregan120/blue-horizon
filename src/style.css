@@ -18,6 +18,9 @@ html, body {
 
 canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #hud { pointer-events: none; }
+/* Not inherited, so each layer under the thumbs says it too. */
+canvas, #touch, #touch * { touch-action: none; }
+html.zoomed, .zoomed body, .zoomed canvas, .zoomed #touch, .zoomed #touch * { touch-action: manipulation !important; }
 
 /* ---------- touch controls ---------- */
 #touch { position: fixed; inset: 0; pointer-events: none; }

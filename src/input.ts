@@ -1,3 +1,4 @@
+import { preventZoom } from './zoom';
 import { MouseAim, type MouseUse } from './aim';
 import type { Player } from './player';
 import { settings } from './settings';
@@ -87,6 +88,7 @@ export class Input {
     this.holdButton('btn-view', (v) => { if (v) this.onView(); });
     this.holdButton('btn-six', (v) => { if (v) this.setSix(!this.sixTouch); });
     addEventListener('contextmenu', (e) => e.preventDefault());
+    preventZoom();
   }
 
   /** Looking back over the tail: C held, or the SIX button switched on. */
