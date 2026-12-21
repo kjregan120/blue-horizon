@@ -1,9 +1,10 @@
 /**
  * Original synth score, played live by a small step sequencer: no audio files.
- * Sixteen steps per bar; each pattern string is one bar ("x" = hit, "." = rest).
+ * Each pattern string is one bar ("x" = hit, "." = rest), four steps to the beat:
+ * sixteen steps for 4/4, twelve for 3/4.
  */
 
-export type TrackName = 'title' | 'combat' | 'raid' | 'boss' | 'calm' | 'jingle' | 'carol';
+export type TrackName = 'title' | 'combat' | 'raid' | 'boss' | 'calm' | 'bells' | 'carol';
 
 interface Track {
   bpm: number;
@@ -25,25 +26,30 @@ interface Track {
 
 const REST = '................';
 
-// "Jingle Bells" (James Pierpont, 1857: public domain). Verse, then chorus, in C.
-const C = [36, 60, 64, 67, 72];
-const F = [41, 60, 65, 69, 72];
-const G = [43, 59, 62, 67, 71];
-const D = [38, 60, 62, 66, 69];
-const JINGLE_CHORDS = [
-  C, C, C, F, F, G, G, C, C, C, C, F, F, G, G, C,
-  C, C, C, C, F, C, D, G, C, C, C, C, F, C, G, C,
+// "Carol of the Bells": the four-note bell figure of Mykola Leontovych's
+// "Shchedryk" (1910s, public domain) in G minor, 3/4. The arrangement and the
+// middle section are our own.
+const Gm = [43, 58, 62, 67, 70];
+const GmF = [41, 58, 62, 65, 70];
+const Eb = [39, 58, 63, 67, 70];
+const GmD = [38, 58, 62, 67, 70];
+const Cm = [36, 60, 63, 67, 72];
+const D7 = [38, 60, 62, 66, 69];
+const FALLING = [Gm, GmF, Eb, GmD];
+const CAROL_CHORDS = [
+  Gm, Gm, Gm, Gm, ...FALLING, ...FALLING, ...FALLING, ...FALLING,
+  Cm, Gm, Cm, Gm, Cm, Gm, D7, D7, ...FALLING, ...FALLING,
 ];
-/** Each bar as "note:quarters"; "-" is a rest. */
-const JINGLE_TUNE = [
-  '67:1 76:1 74:1 72:1', '67:3 67:.5 67:.5', '67:1 76:1 74:1 72:1', '69:4',
-  '69:1 77:1 76:1 74:1', '71:4', '79:1 79:1 77:1 74:1', '76:4',
-  '67:1 76:1 74:1 72:1', '67:4', '67:1 76:1 74:1 72:1', '69:3 69:1',
-  '69:1 77:1 76:1 74:1', '79:1 79:1 79:1 79:1', '81:1 79:1 77:1 74:1', '72:2 79:2',
-  '76:1 76:1 76:2', '76:1 76:1 76:2', '76:1 79:1 72:1.5 74:.5', '76:4',
-  '77:1 77:1 77:1.5 77:.5', '77:1 76:1 76:1 76:.5 76:.5', '76:1 74:1 74:1 76:1', '74:2 79:2',
-  '76:1 76:1 76:2', '76:1 76:1 76:2', '76:1 79:1 72:1.5 74:.5', '76:4',
-  '77:1 77:1 77:1.5 77:.5', '77:1 76:1 76:1 76:.5 76:.5', '79:1 79:1 77:1 74:1', '72:4',
+const times = (n: number, bar: string) => Array<string>(n).fill(bar);
+/** Each bar as "note:quarters". */
+const CAROL_TUNE = [
+  ...times(12, '70:1 69:.5 70:.5 67:1'),
+  ...times(8, '74:1 72:.5 74:.5 70:1'),
+  '79:1 79:.5 79:.5 77:.5 75:.5', '74:1 74:.5 74:.5 72:.5 70:.5',
+  '72:1 72:.5 72:.5 70:.5 69:.5', '70:1 67:2',
+  '79:1 79:.5 79:.5 77:.5 75:.5', '74:1 74:.5 74:.5 72:.5 70:.5',
+  '62:.5 64:.5 66:.5 67:.5 69:.5 70:.5', '72:.5 74:.5 76:.5 78:.5 79:.5 81:.5',
+  ...times(8, '82:1 81:.5 82:.5 79:1'),
 ].flatMap((bar, b) => {
   let step = 0;
   return bar.split(' ').map((n): [number, number, number, number] => {
@@ -55,32 +61,32 @@ const JINGLE_TUNE = [
 });
 
 const TRACKS: Record<TrackName, Track> = {
-  // Santa's round: the tune at a gallop, sleigh bells and all.
-  jingle: {
-    bpm: 184,
-    chords: JINGLE_CHORDS,
-    bass: 'x...x...x...x.x.',
-    kick: 'x.......x.......',
-    snare: '....x.......x...',
-    hat: 'x.x.x.x.x.x.x.x.',
-    arp: '..3...4...3...4.',
+  // Santa's round: the bells at full tilt, over a driving band.
+  bells: {
+    bpm: 176,
+    chords: CAROL_CHORDS,
+    bass: 'x...x...x.x.',
+    kick: 'x...x...x...',
+    snare: '........x...',
+    hat: 'x.x.x.x.x.x.',
+    arp: '..3...4...3.',
     arpVol: 0.028,
     padVol: 0.026,
-    lead: JINGLE_TUNE,
+    lead: CAROL_TUNE,
     bells: 0.11,
   },
   // By the fire: before and after the flight.
   carol: {
-    bpm: 120,
-    chords: JINGLE_CHORDS,
-    bass: 'x.......x.......',
-    kick: REST,
-    snare: REST,
-    hat: 'x...x...x...x...',
-    arp: '1.2.3.4.3.2.3.2.',
+    bpm: 126,
+    chords: CAROL_CHORDS,
+    bass: 'x...........',
+    kick: '............',
+    snare: '............',
+    hat: 'x...x...x...',
+    arp: '1.2.3.4.3.2.',
     arpVol: 0.03,
     padVol: 0.045,
-    lead: JINGLE_TUNE,
+    lead: CAROL_TUNE,
     bells: 0.1,
   },
   // Wide and unhurried: menus and results.
@@ -212,11 +218,12 @@ export class Music {
   }
 
   private playStep(tr: Track, step: number, t: number, len: number) {
-    const s = step % 16;
-    const bar = Math.floor(step / 16);
+    const steps = tr.bass.length;
+    const s = step % steps;
+    const bar = Math.floor(step / steps);
     const chord = tr.chords[bar % tr.chords.length];
     if (s === 0) {
-      for (const n of chord.slice(1)) this.tone('sawtooth', hz(n), t, len * 16, tr.padVol * 0.5, 900, len * 4);
+      for (const n of chord.slice(1)) this.tone('sawtooth', hz(n), t, len * steps, tr.padVol * 0.5, 900, len * 4);
     }
     if (tr.bass[s] === 'x') this.tone('sawtooth', hz(chord[0]), t, len * 1.6, 0.16, s % 4 ? 420 : 760);
     if (tr.kick[s] === 'x') this.kick(t);

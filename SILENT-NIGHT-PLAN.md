@@ -17,7 +17,7 @@
 | Bandits | Jets, as in the other missions. They burst into ribbons and sparkles instead of exploding |
 | Santa's defences | He evades, does barrel rolls, throws Christmas flares and teleports a short way. This stops most shots, not all |
 | Friendly fire | Impossible. No lock on Santa; bullets and missiles from his guards bounce off |
-| Music | "Jingle Bells" (public domain), played by the game's own synthesizer |
+| Music | "Carol of the Bells" (melody in the public domain; it replaced "Jingle Bells"), played by the game's own synthesizer |
 | Later | The same mission out of season: a supply plane instead of Santa, supplies instead of presents |
 | Finish | The hardest wave, at the last village. A boss only if there's time |
 | When the button shows | 1 December to 6 January, by the device's own date |
@@ -69,7 +69,7 @@ Sleigh, sack, Santa and reindeer are built in code, like the jets. The leader's 
 
 1. **N1 Santa flies:** branch, button, night with snow, sleigh, villages, route, presents.
 2. **N2 Under attack:** bandits and missiles go for him, sack, his four moves, leaving early, friendly fire bounces. **Owner and son try it.**
-3. **N3 Christmas feel:** ribbons and sparkles, "Jingle Bells", results, messages.
+3. **N3 Christmas feel:** ribbons and sparkles, Christmas music, results, messages.
 4. **N4 Squads:** 2 and 8 pilots, joining late, host away.
 5. **N5 Release:** the four missions unchanged against the recorded run, a real phone, merge to `main`, push, approve. Each with the owner's OK.
 
