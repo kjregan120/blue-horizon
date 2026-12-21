@@ -17,16 +17,14 @@ import { store } from './store';
 import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty';
 import { saveSettings, settings } from './settings';
 import { recordRun, topRuns } from './scores';
+import { Pilot } from './pilot';
 
 type GameState = 'title' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
 type Phase = 'leg' | 'tanker' | 'boss' | 'approach';
 
-const START_FLARES = 8;
-const MAX_FLARES = 12;
 const MISSILE_DAMAGE = 40;
 const COLLISION_DAMAGE = 50;
-const RESPAWN_SHIELD = 3;
 const MENU_PULL_UP = 1.5; // strong ground avoidance for the jet behind the menus
 const FUEL_BURN = 0.36; // % per second at cruise; boost burns double
 const BOSS_BONUS = 5000;
@@ -109,12 +107,14 @@ let phase: Phase = 'leg';
 let unlocked = THREE.MathUtils.clamp(Math.floor(Number(store.get(UNLOCK_KEY))) || 1, 1, MISSIONS.length);
 let missionIndex = unlocked - 1;
 let mission: Mission = MISSIONS[missionIndex];
-let loadout: Loadout = LOADOUTS[1];
 /** Everything guns, missiles, lock-on and the HUD can shoot at. */
 let targets: Enemy[] = enemies.list;
 
 /** Difficulty of this run. */
 let level: Difficulty = DIFFICULTIES[settings.difficulty];
+/** This device's pilot: their jet's armor, fuel, lives and stores. */
+const me = new Pilot();
+me.lives = level.lives;
 let score = 0;
 let runId = 0; // when this run began; marks it in the score table
 let wave = 0; // overall difficulty, counts up through the mission
@@ -128,12 +128,6 @@ let hitMarker = 0;
 let shake = 0;
 let time = 0;
 
-let armor = 100;
-let fuel = 100;
-let lives = level.lives;
-let missilesLeft = 0;
-let flaresLeft = START_FLARES;
-let shield = 0; // respawn invulnerability, seconds
 let damageFlash = 0;
 let downTimer = 0;
 let deathSpin = 0;
@@ -141,7 +135,6 @@ let crashBlasts = 0; // follow-up explosions so far
 let crashed = false; // flew into something: watch it from outside
 const crashAt = new THREE.Vector3();
 const crashDir = new THREE.Vector3();
-let missileSide = 1;
 // Rear view: opens when you pop flares so you can watch them work.
 const rearCam = new THREE.PerspectiveCamera(38, 2.6, 1, 6000);
 const MIRROR_MIN = 2.4; // seconds open at the least
@@ -158,7 +151,6 @@ let baseFov = 62;
 let popups: Popup[] = [];
 
 // Mission tally for the results screen.
-let kills = 0;
 let refueled = false;
 let bossSunk = false;
 
@@ -313,7 +305,7 @@ function showLoadout(fresh: boolean) {
   if (fresh) {
     score = 0;
     runId = Date.now();
-    lives = level.lives;
+    me.lives = level.lives;
   }
   setupRow.hidden = !fresh;
   approach.end();
@@ -338,13 +330,13 @@ function pickDifficulty(name: DifficultyName | undefined) {
   settings.difficulty = name;
   saveSettings();
   level = DIFFICULTIES[name];
-  lives = level.lives;
+  me.lives = level.lives;
   sound.ui();
   applyMission(missionIndex);
 }
 
 function startMission(pick: Loadout) {
-  loadout = pick;
+  me.arm(pick);
   player.pullUp = level.pullUp;
   missiles.playerSpec = pick.spec;
   lock.configure(pick.cone, pick.range, pick.lockTime * level.lockTime);
@@ -362,13 +354,7 @@ function startMission(pick: Loadout) {
   legWave = 0;
   waveCleared = true;
   nextWaveIn = 1.5;
-  armor = 100;
-  fuel = 100;
-  missilesLeft = pick.count;
-  flaresLeft = START_FLARES;
-  shield = 0;
   damageFlash = 0;
-  kills = 0;
   refueled = bossSunk = false;
   afterFn = null;
   phase = 'leg';
@@ -385,8 +371,7 @@ function updateLeg(dt: number) {
   const waves = mission.legs[leg];
   if (!waveCleared) {
     waveCleared = true;
-    armor = Math.min(100, armor + 20);
-    flaresLeft = Math.min(MAX_FLARES, flaresLeft + 1);
+    me.waveCleared();
     if (legWave >= waves.length) {
       if (leg < mission.legs.length - 1) {
         flash('SKIES CLEAR · TANKER AHEAD', 3);
@@ -430,16 +415,16 @@ function startRefuel() {
 
 function updateRefuel(dt: number) {
   const had = refuel.contact;
-  fuel = Math.min(100, fuel + refuel.update(dt, input, player));
+  me.fuel = Math.min(100, me.fuel + refuel.update(dt, input, player));
   if (refuel.contact !== had) {
     sound.clunk();
     if (refuel.contact) buzzPhone(40);
   }
   if (busy()) return;
-  if (fuel >= 100) {
+  if (me.fuel >= 100) {
     refueled = true;
     sound.success();
-    missilesLeft = Math.min(loadout.count, missilesLeft + Math.ceil(loadout.count / 2));
+    me.rearm();
     flash(`FUEL AND MISSILES LOADED  +${award(REFUEL_BONUS)}`, 2.5);
     later(1.8, () => cut(endRefuel));
   } else if (refuel.timeLeft <= 0) {
@@ -457,8 +442,7 @@ function endRefuel() {
   legWave = 0;
   waveCleared = true;
   nextWaveIn = 2;
-  armor = Math.min(100, armor + 30);
-  flaresLeft = Math.max(flaresLeft, START_FLARES);
+  me.legStart();
   flash(`LEG ${leg + 1}`);
 }
 
@@ -597,7 +581,7 @@ function showResults() {
   if (grade !== 'CRASH') sound.fanfare();
   const last = missionIndex >= MISSIONS.length - 1;
   const rows: [string, string][] = [
-    ['Bandits downed', String(kills)],
+    ['Bandits downed', String(me.kills)],
     ['Tanker', refueled ? `FULL  +${pay(REFUEL_BONUS)}` : 'MISSED'],
     [boss.type.name, bossSunk ? `KNOCKED OUT  +${pay(BOSS_BONUS)}` : '—'],
     ['Landing', grade === 'CRASH' ? 'CRASHED' : grade === 'BOLTER' ? 'BOLTER' : `GRADE ${grade}  +${landBonus}`],
@@ -616,7 +600,7 @@ function showResults() {
 function leaveResults() {
   if (missionIndex < MISSIONS.length - 1) {
     missionIndex++;
-    lives = Math.min(level.lives, lives + 1); // a fresh jet from the carrier
+    me.lives = Math.min(level.lives, me.lives + 1); // a fresh jet from the carrier
     showLoadout(false);
   } else {
     approach.end();
@@ -648,7 +632,7 @@ function destroyEnemy(e: Enemy, points: number) {
   sound.explosion(dist);
   popup(e.pos, award(points));
   glare = Math.max(glare, Math.min(0.3, 90 / Math.max(100, dist) - 0.1));
-  kills++;
+  me.kills++;
   shake = Math.max(shake, 160 / Math.max(200, dist));
   if (lock.target === e) lock.reset();
 }
@@ -666,22 +650,22 @@ function onGunHit(e: Enemy, at: THREE.Vector3) {
 }
 
 function damagePlayer(amount: number) {
-  if (shield > 0 || state !== 'flight' || fadeDir > 0) return;
-  armor -= amount * level.damage;
+  if (me.shield > 0 || state !== 'flight' || fadeDir > 0) return;
+  me.armor -= amount * level.damage;
   damageFlash = 0.8;
   shake = Math.max(shake, 1.2);
   sound.damage();
   buzzPhone(90);
-  if (armor <= 0) die('SHOT DOWN');
+  if (me.armor <= 0) die('SHOT DOWN');
 }
 
 /** `intoGround`: the jet flew into something, so show the crash from outside. */
 function die(reason: string, intoGround = false) {
-  armor = 0;
+  me.armor = 0;
   state = 'down';
   downTimer = 3.2;
   deathSpin = 0;
-  lives--;
+  me.lives--;
   crashed = intoGround;
   if (crashed) {
     crashAt.copy(player.pos);
@@ -701,12 +685,7 @@ function die(reason: string, intoGround = false) {
 }
 
 function respawn() {
-  armor = 100;
-  // A replacement jet arrives fuelled and with at least half a missile load.
-  fuel = 100;
-  missilesLeft = Math.max(missilesLeft, Math.ceil(loadout.count / 2));
-  flaresLeft = Math.max(flaresLeft, START_FLARES);
-  shield = RESPAWN_SHIELD;
+  me.replace();
   // High enough to clear any ridge in the next few seconds.
   let high = 0;
   for (let d = 0; d <= 2400; d += 150) {
@@ -725,7 +704,7 @@ function respawn() {
   }
   state = 'flight';
   sound.play(phase === 'boss' ? (boss.alive ? 'boss' : null) : mission.music);
-  flash(lives === 1 ? 'LAST JET' : `${lives} JETS LEFT`);
+  flash(me.jetsLeft());
 }
 
 function gameOver() {
@@ -750,7 +729,7 @@ const missileEvents = {
     if (e.boss) {
       fx.explode(e.pos.clone().setY(e.pos.y + 8), e.dir);
       sound.explosion(e.pos.distanceTo(player.pos));
-      damageBoss(loadout.bossDamage);
+      damageBoss(me.loadout.bossDamage);
     } else if ((e.hp -= MISSILE_HIT) <= 0) destroyEnemy(e, worth(e, 150));
     else {
       e.flash = 0.2;
@@ -771,7 +750,7 @@ const missileEvents = {
 };
 
 function enemyTryFire(e: Enemy, dir?: THREE.Vector3) {
-  if (state !== 'flight' || shield > 0) return false;
+  if (state !== 'flight' || me.shield > 0) return false;
   if (missiles.activeEnemyMissiles() >= Math.max(1, Math.min(mission.maxMissiles, 1 + Math.floor(wave / 2)) + level.missiles)) return false;
   if (!missiles.fireEnemy(e, dir)) return false;
   sound.launch();
@@ -1084,9 +1063,9 @@ function frame(now: number) {
       if (flying) updateApproach(dt);
     } else if (flying) {
       player.update(dt, input);
-      fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
-      if (fuel <= 0 && fadeDir <= 0) {
-        fuel = 0;
+      me.fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
+      if (me.fuel <= 0 && fadeDir <= 0) {
+        me.fuel = 0;
         die('FLAMEOUT');
       }
     }
@@ -1105,10 +1084,10 @@ function frame(now: number) {
       }
 
       if (wantMissile) {
-        if (missilesLeft > 0) {
-          missiles.firePlayer(player, lock.locked ? lock.target : null, missileSide);
-          missileSide = -missileSide;
-          missilesLeft--;
+        if (me.missiles > 0) {
+          missiles.firePlayer(player, lock.locked ? lock.target : null, me.missileSide);
+          me.missileSide = -me.missileSide;
+          me.missiles--;
           sound.launch();
           shake = Math.max(shake, 0.35);
           buzzPhone(25);
@@ -1118,9 +1097,9 @@ function frame(now: number) {
         }
       }
       if (wantFlare) {
-        if (flaresLeft > 0) {
+        if (me.flares > 0) {
           missiles.dropFlares(player);
-          flaresLeft--;
+          me.flares--;
           sound.flare();
           mirrorAge = 0;
         } else {
@@ -1142,7 +1121,7 @@ function frame(now: number) {
           sound.flyby(toBandit.subVectors(e.pos, player.pos).normalize().dot(player.right));
           shake = Math.max(shake, 0.4);
         }
-        if (e.alive && shield <= 0 && e.pos.distanceToSquared(player.pos) < 24 * 24) {
+        if (e.alive && me.shield <= 0 && e.pos.distanceToSquared(player.pos) < 24 * 24) {
           destroyEnemy(e, 0);
           damagePlayer(COLLISION_DAMAGE);
         }
@@ -1179,15 +1158,15 @@ function frame(now: number) {
         if (crashBlasts % 2) sound.explosion(500);
       }
       if (downTimer <= 0) {
-        if (lives <= 0) gameOver();
+        if (me.lives <= 0) gameOver();
         else if (phase === 'approach') {
           // Another jet, another try.
           state = 'flight';
-          armor = fuel = 100;
+          me.armor = me.fuel = 100;
           fade = 1;
           fadeDir = -1;
           startApproach();
-          flash(`${lives === 1 ? 'LAST JET' : `${lives} JETS LEFT`} · TRY AGAIN`, 3);
+          flash(`${me.jetsLeft()} · TRY AGAIN`, 3);
         }
         else respawn();
       }
@@ -1212,7 +1191,7 @@ function frame(now: number) {
   fadeEl.style.opacity = String(fade);
 
   const combatHud = state === 'flight' && (phase === 'leg' || phase === 'boss');
-  shield = Math.max(0, shield - dt);
+  me.shield = Math.max(0, me.shield - dt);
   damageFlash = Math.max(0, damageFlash - dt);
   const threats = combatHud ? missiles.threats() : [];
   if (combatHud) sound.tones(lock.target ? lock.progress : 0, lock.locked, threats.length > 0);
@@ -1222,7 +1201,7 @@ function frame(now: number) {
   sound.wind(player.speed, Math.min(1, Math.abs(Math.sin(player.roll)) * (player.pulling ? 1 : 0.4)), state === 'flight');
   sound.rain(world.mood.storm && (state === 'flight' || state === 'down'));
   sound.fuelFlow(state === 'flight' && phase === 'tanker' && refuel.contact);
-  sound.cautions(combatHud && player.lowAlt && threats.length === 0, combatHud && fuel < 25);
+  sound.cautions(combatHud && player.lowAlt && threats.length === 0, combatHud && me.fuel < 25);
   sound.update(state !== 'flight' || phase === 'boss' || enemies.aliveCount > 0);
   missileBtn.classList.toggle('ready', combatHud && lock.locked);
   touchEl.classList.toggle('nav', state === 'flight' && !combatHud);
@@ -1291,7 +1270,7 @@ function frame(now: number) {
   if (state === 'down') {
     hud.drawMessage(message, messageAlpha);
   } else if (state === 'flight' && phase === 'tanker') {
-    hud.drawRefuel({ camera, refuel, drogue: refuel.drogueWorld(drogue), fuel, score, message, messageAlpha });
+    hud.drawRefuel({ camera, refuel, drogue: refuel.drogueWorld(drogue), fuel: me.fuel, score, message, messageAlpha });
   } else if (state === 'flight' && phase === 'approach') {
     hud.drawLanding({ camera, approach, player, score, message, messageAlpha });
   } else if (combatHud) {
@@ -1306,12 +1285,12 @@ function frame(now: number) {
       lockProgress: lock.progress,
       locked: lock.locked,
       threats,
-      armor,
-      lives,
-      missiles: missilesLeft,
-      flares: flaresLeft,
+      armor: me.armor,
+      lives: me.lives,
+      missiles: me.missiles,
+      flares: me.flares,
       damageFlash,
-      fuel,
+      fuel: me.fuel,
       lockCone: lock.cone,
       bossHealth: phase === 'boss' && boss.alive ? boss.e.hp / boss.maxHp : null,
       rush: calmMotion ? 0 : rush,
@@ -1367,15 +1346,15 @@ requestAnimationFrame(frame);
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
     player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
-    settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor, fuel, lives, missilesLeft, flaresLeft, shield, kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
-    setArmor: (a: number) => (armor = a),
-    setFuel: (f: number) => (fuel = f),
+    settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
+    setArmor: (a: number) => (me.armor = a),
+    setFuel: (f: number) => (me.fuel = f),
     killAll: () => enemies.list.forEach((e) => e.alive && destroyEnemy(e, worth(e, 100))),
     hitBoss: (n: number) => damageBoss(n),
     start: (i = 1, m = missionIndex, d: DifficultyName = settings.difficulty) => {
       settings.difficulty = d;
       level = DIFFICULTIES[d];
-      lives = level.lives;
+      me.lives = level.lives;
       runId = Date.now();
       applyMission(m);
       startMission(LOADOUTS[i]);
