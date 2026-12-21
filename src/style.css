@@ -232,7 +232,13 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 @media (max-height: 420px) { .overlay h2 { font-size: 28px; } #rs-rows { font-size: 12px; gap: 3px; } }
 
 #btn-holiday { margin-top: 10px; background: linear-gradient(90deg, #a81f2b, #1f7a45); border-color: #ffd98a; color: #fff6dc; letter-spacing: 0.14em; }
-#btn-holiday[hidden], #lo-back[hidden], #missions[hidden] { display: none; }
+#btn-holiday small { display: block; margin-top: 3px; font-size: 10px; letter-spacing: 0.06em; color: #ffe08a; }
+#lo-orders { margin: 4px 12px; padding: 6px 22px; background: rgba(120, 14, 24, 0.85); border: solid #ffd66e; border-width: 2px 0; }
+#lo-orders b { display: block; font-size: clamp(24px, 5vw, 40px); line-height: 1.1; letter-spacing: 0.06em; }
+#lo-orders span { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: #ffd66e; }
+#rs-stars { font-size: 34px; line-height: 1; letter-spacing: 0.2em; color: #ffd66e; }
+@media (max-height: 420px) { #lo-orders { margin: 2px 12px; padding: 3px 22px; } #lo-orders b { font-size: 22px; } #lo-orders span { font-size: 11px; } #rs-stars { font-size: 22px; } }
+#lo-orders[hidden], #rs-stars[hidden], #btn-holiday[hidden], #lo-back[hidden], #missions[hidden] { display: none; }
 
 /* ---------- settings and best runs ---------- */
 .panel { background: rgba(5, 16, 32, 0.88); z-index: 5; gap: 8px; }

@@ -137,6 +137,7 @@ let legWave = 0;
 let waveCleared = true;
 let message = '';
 let messageAlpha = 0;
+let ordersT = 0; // seconds left of the big orders banner
 let nextWaveIn = 0;
 let hitMarker = 0;
 let shake = 0;
@@ -269,7 +270,8 @@ function showBest() {
   $('squad-best').textContent = together ? `BEST WITH A SQUAD ${together}` : '';
   $('btn-scores').hidden = !top && !together;
   const holiday = holidayBest();
-  $('btn-holiday').textContent = `★ ${SILENT_NIGHT.name}${holiday ? ` · BEST ${holiday}` : ''} ★`;
+  const job = SILENT_NIGHT.escort!;
+  $('btn-holiday').innerHTML = `★ ${SILENT_NIGHT.name}${holiday ? ` · BEST ${holiday}` : ''} ★<small>${job.orders} ${job.why}</small>`;
   listRuns();
 }
 showBest();
@@ -839,6 +841,12 @@ function applyMission(index: number) {
   if (!special) santa.end();
   $('missions').hidden = !!special;
   $('lo-back').hidden = !special;
+  const ordersEl = $('lo-orders');
+  ordersEl.hidden = !mission.escort;
+  if (mission.escort) {
+    ordersEl.children[0].textContent = mission.escort.orders;
+    ordersEl.children[1].textContent = mission.escort.why;
+  }
   world.setMood(mission.mood);
   terrain.setRegion(...mission.region, mission.palette);
   terrain.clearClearings();
@@ -874,7 +882,7 @@ function showLoadout(fresh: boolean) {
   clearCombat();
   applyMission(missionIndex);
   state = 'loadout';
-  sound.play('title');
+  sound.play(special ? 'carol' : 'title');
   showOverlay(loadoutEl);
 }
 
@@ -933,7 +941,8 @@ function startMission(pick: Loadout) {
   input.recenter();
   touchEl.classList.toggle('tilt', input.tilting);
   sound.play(mission.music);
-  flash(special ? 'PROTECT SANTA' : `MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
+  ordersT = special ? 5.5 : 0; // these say it better than a message
+  flash(special ? '' : `MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
   for (const o of [titleEl, lobby.root, loadoutEl, overEl, resultsEl]) o.hidden = true;
   syncMouse(); // while the click that started this still counts
 }
@@ -989,7 +998,7 @@ const escortEvents = {
   leaving: (early: boolean) => {
     // The bandits have nothing left to chase.
     if (early) flash('SANTA: TOO HOT FOR THE REINDEER! HOME WE GO!', 4);
-    else flash('SANTA: HO HO HO! THANK YOU, PILOT!', 4);
+    else flash('SANTA: HO HO HO! THANK YOU, PILOT! MERRY CHRISTMAS!', 4.5);
     for (const e of enemies.list) if (e.alive) e.prey = player;
   },
   gone: () => (state === 'down' ? cut(showHoliday) : later(1.5, () => cut(showHoliday))),
@@ -1037,11 +1046,15 @@ function showHoliday() {
   state = 'results';
   player.pullUp = MENU_PULL_UP;
   sound.tones(0, false, false);
-  sound.play('title');
+  sound.play('carol');
   sound.fanfare();
   const isBest = recordHoliday(score);
   showBest();
-  $('rs-title').textContent = 'SILENT NIGHT';
+  $('rs-title').textContent = perfect ? 'MERRY CHRISTMAS!' : 'SILENT NIGHT';
+  // Never none: every present that arrived counts.
+  const stars = perfect ? 5 : Math.max(1, Math.ceil((santa.delivered / total) * 5 - 0.5));
+  $('rs-stars').textContent = '★'.repeat(stars) + '☆'.repeat(5 - stars);
+  $('rs-stars').hidden = false;
   const rows: [string, string][] = [
     ['Presents delivered', `${santa.delivered} OF ${total}`],
     ['Villages', `${santa.stop} OF ${plan.stops}`],
@@ -1056,6 +1069,7 @@ function showHoliday() {
 
 /** Back to the campaign's title screen. */
 function leaveHoliday() {
+  $('rs-stars').hidden = true;
   santa.end();
   backToSolo();
   state = 'title';
@@ -1419,10 +1433,17 @@ function blowUp(e: Enemy, points: number, mine: boolean) {
   e.alive = false;
   e.mesh.visible = false;
   const dist = e.pos.distanceTo(player.pos);
-  fx.explode(e.pos, e.dir.clone().multiplyScalar(e.speed));
-  sound.explosion(dist);
+  const carry = e.dir.clone().multiplyScalar(e.speed);
+  if (special) {
+    // Nobody gets hurt at Christmas.
+    fx.celebrate(e.pos, carry);
+    sound.sparkle(dist);
+  } else {
+    fx.explode(e.pos, carry);
+    sound.explosion(dist);
+  }
   popup(e.pos, points);
-  glare = Math.max(glare, Math.min(0.3, 90 / Math.max(100, dist) - 0.1));
+  if (!special) glare = Math.max(glare, Math.min(0.3, 90 / Math.max(100, dist) - 0.1));
   if (mine) shake = Math.max(shake, 160 / Math.max(200, dist));
   if (lock.target === e) lock.reset();
 }
@@ -1470,7 +1491,7 @@ function die(reason: string, intoGround = false) {
     fx.explode(crashAt, crashDir.clone().multiplyScalar(40), 2.2);
     glare = 0.5;
     shake = 1.5;
-  } else fx.explode(player.pos, player.fwd.clone().multiplyScalar(player.speed * 0.3));
+  } else fx[special ? 'celebrate' : 'explode'](player.pos, player.fwd.clone().multiplyScalar(player.speed * 0.3));
   sound.explosion(0, crashed);
   sound.play(null);
   buzzPhone(250);
@@ -1530,7 +1551,7 @@ const missileEvents = {
     } else if ((e.hp -= MISSILE_HIT) <= 0) destroyEnemy(e, worth(e, 150));
     else {
       e.flash = 0.2;
-      fx.explode(e.pos, e.dir.clone().multiplyScalar(e.speed), 0.6);
+      fx[special ? 'celebrate' : 'explode'](e.pos, e.dir.clone().multiplyScalar(e.speed), 0.6);
       sound.explosion(e.pos.distanceTo(player.pos));
     }
   },
@@ -1867,7 +1888,7 @@ function leaveFlight() {
   if (special) santa.leaveScene();
   afterFn = fadeThen = null;
   fade = fadeDir = 0;
-  messageAlpha = shake = damageFlash = 0;
+  messageAlpha = shake = damageFlash = ordersT = 0;
   fadeEl.style.opacity = '0';
 }
 pauseEl.addEventListener('pointerup', resume);
@@ -2261,6 +2282,7 @@ function step(now: number) {
   }
 
   messageAlpha = Math.max(0, messageAlpha - dt);
+  ordersT = Math.max(0, ordersT - dt);
   hitMarker = Math.max(0, hitMarker - dt);
   glare = Math.max(0, glare - dt * 1.6);
   for (const p of popups) p.age += dt;
@@ -2302,7 +2324,9 @@ function step(now: number) {
       ward: santa.inPlay ? {
         name: mission.escort!.who, tag: santa.magic > 0 ? ` ☆${Math.ceil(santa.magic)}s` : ' ★', pos: santa.pos, cheer: santa.cheer, chased: missiles.chasers(santa) > 0,
         stop: santa.next?.pos ?? null, stopName: `VILLAGE ${santa.stop + 1}`,
+        orders: ordersT > 0 ? '' : missiles.chasers(santa) > 0 ? mission.escort!.underFire : mission.escort!.orders,
       } : null,
+      orders: ordersT > 0 ? { title: mission.escort!.orders, text: mission.escort!.why, alpha: ordersT } : null,
       aim: input.aiming ? input.mouse.dir : null,
       mates: wingmen.list.filter((t) => t.visible),
     });

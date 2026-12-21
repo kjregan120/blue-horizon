@@ -48,6 +48,7 @@ export interface HudState {
   aim: THREE.Vector3 | null;
   /** Someone to guard, and where they're going next. */
   ward: Ward | null;
+  orders: Orders | null;
   /** Teammates in sight; empty in solo play. */
   mates: Mate[];
 }
@@ -63,6 +64,15 @@ export interface Ward {
   chased: boolean;
   stop: THREE.Vector3 | null;
   stopName: string;
+  /** What to do about it, always in view. */
+  orders: string;
+}
+
+/** Big orders across the top of the view. */
+export interface Orders {
+  title: string;
+  text: string;
+  alpha: number;
 }
 
 /** A teammate in the air. */
@@ -490,6 +500,35 @@ export class Hud {
     this.banner(s.message, s.messageAlpha, u);
   }
 
+  private drawOrders(o: Orders, u: number) {
+    const { ctx, w } = this;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, o.alpha);
+    ctx.textAlign = 'center';
+    const fit = (text: string, size: number) => {
+      ctx.font = `800 ${Math.round(size * u)}px system-ui, sans-serif`;
+      const wide = ctx.measureText(text).width;
+      const room = w - 60 * u;
+      if (wide > room) ctx.font = `800 ${Math.floor((size * u * room) / wide)}px system-ui, sans-serif`;
+      return Math.min(wide, room);
+    };
+    const small = fit(o.text, 13);
+    const big = fit(o.title, 28);
+    const half = Math.max(small, big) / 2 + 18 * u;
+    const top = 46 * u + safeTop();
+    ctx.fillStyle = 'rgba(120,14,24,0.82)';
+    ctx.fillRect(w / 2 - half, top, half * 2, 62 * u);
+    ctx.fillStyle = GOLD;
+    ctx.fillRect(w / 2 - half, top, half * 2, 2 * u);
+    ctx.fillRect(w / 2 - half, top + 60 * u, half * 2, 2 * u);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(o.title, w / 2, top + 31 * u);
+    fit(o.text, 13);
+    ctx.fillStyle = GOLD;
+    ctx.fillText(o.text, w / 2, top + 51 * u);
+    ctx.restore();
+  }
+
   /** The one we're guarding, and their next stop: always findable, on screen or off. */
   private drawWard(g: Ward, camera: THREE.PerspectiveCamera, u: number) {
     const { ctx, w, h } = this;
@@ -537,6 +576,13 @@ export class Hud {
     if (g.stop) mark(g.stop, WINDOW, g.stopName, false);
     const blink = g.chased && Math.floor(performance.now() / 160) % 2 === 0;
     mark(g.pos, blink ? RED : GOLD, g.name + g.tag, true);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = `bold ${Math.round(11 * u)}px ui-monospace, monospace`;
+    ctx.fillStyle = blink || g.chased ? RED : GOLD;
+    ctx.globalAlpha = g.chased && !blink ? 0.6 : 1;
+    if (g.orders) ctx.fillText(g.orders, w / 2, 48 * u + safeTop());
+    ctx.restore();
   }
 
   draw(s: HudState) {
@@ -992,6 +1038,7 @@ export class Hud {
       ctx.font = `bold ${Math.round(16 * u)}px ui-monospace, monospace`;
       ctx.fillText('PULL UP', cx, cy + 60 * u);
     }
+    if (s.orders) this.drawOrders(s.orders, u);
     if (s.messageAlpha > 0 && s.message) {
       ctx.globalAlpha = Math.min(1, s.messageAlpha);
       ctx.fillStyle = '#eaffef';

@@ -449,6 +449,14 @@ export class Sound {
     this.burst(0.05, 3000, 'highpass', 0.12);
   }
 
+  /** A bandit bursting into ribbons: a pop and a run of little bells. */
+  sparkle(dist = 0) {
+    const near = 1 / (1 + dist / 900);
+    this.burst(0.3, 900, 'bandpass', 0.3 + 0.5 * near);
+    const root = [1047, 1175, 1319][Math.floor(Math.random() * 3)];
+    [1, 1.25, 1.5, 2, 2.5].forEach((k, i) => this.note(root * k, root * k, 0.45, 0.05 + 0.11 * near, 'sine', 0.03 + i * 0.055));
+  }
+
   /** Far-off blasts are quieter and duller. */
   explosion(dist = 0, big = false) {
     const near = 1 / (1 + dist / 900);

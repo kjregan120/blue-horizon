@@ -11,6 +11,27 @@ interface Chunk {
   puff: number;
 }
 const MAX_CHUNKS = 40;
+const MAX_RIBBONS = 260;
+const PAPER = ['#ff3b46', '#2fd46a', '#ffd24a', '#ffffff', '#ff7ac0', '#58c4ff'].map((c) => new THREE.Color(c));
+
+/** A curl of ribbon, one unit long. */
+function curl() {
+  const pts: number[] = [];
+  const idx: number[] = [];
+  const steps = 14;
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * Math.PI * 3;
+    const x = Math.cos(a) * 0.13;
+    const y = Math.sin(a) * 0.13;
+    const z = i / steps - 0.5;
+    pts.push(x, y, z - 0.055, x, y, z + 0.055);
+    if (i < steps) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  g.setIndex(idx);
+  return g;
+}
 /** Contrails are only worth drawing this close. */
 const VAPOR_RANGE = 2600;
 const VAPOR_STEP = 2; // metres between puffs
@@ -34,6 +55,21 @@ export function radialTexture(stops: [number, string][]) {
   return t;
 }
 
+/** A four-pointed twinkle. */
+function starTexture() {
+  const t = radialTexture([[0, 'rgba(255,255,255,1)'], [0.12, 'rgba(255,255,255,0.7)'], [0.35, 'rgba(255,255,255,0.12)'], [1, 'rgba(255,255,255,0)']]);
+  const g = (t.image as HTMLCanvasElement).getContext('2d')!;
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const r = i % 2 ? 3.5 : 31;
+    g.lineTo(32 + Math.cos(a) * r, 32 + Math.sin(a) * r);
+  }
+  g.fill();
+  return t;
+}
+
 interface Puff {
   sprite: THREE.Sprite;
   vel: THREE.Vector3;
@@ -51,6 +87,10 @@ export class Effects {
   private trails: Trails;
   private chunks: Chunk[] = [];
   private chunkMesh: THREE.InstancedMesh;
+  private stars: Puff[] = [];
+  private ribbons: Chunk[] = [];
+  private ribbonMesh: THREE.InstancedMesh;
+  private nextRibbon = 0;
   private muzzle: THREE.Sprite[] = [];
   private muzzleT = 0;
 
@@ -72,6 +112,16 @@ export class Effects {
     };
     make(this.fire, 48, fireTex, true);
     make(this.smoke, 32, smokeTex, false);
+    make(this.stars, 72, starTexture(), true);
+    this.ribbonMesh = new THREE.InstancedMesh(curl(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), MAX_RIBBONS);
+    this.ribbonMesh.frustumCulled = false;
+    this.ribbonMesh.visible = false;
+    for (let i = 0; i < MAX_RIBBONS; i++) {
+      this.ribbons.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Euler(), spin: 0, size: 1, life: 0, puff: 0 });
+      this.ribbonMesh.setMatrixAt(i, GONE);
+      this.ribbonMesh.setColorAt(i, PAPER[i % PAPER.length]);
+    }
+    scene.add(this.ribbonMesh);
     this.trails = new Trails(scene, 4000);
 
     this.chunkMesh = new THREE.InstancedMesh(
@@ -197,6 +247,7 @@ export class Effects {
     p.size1 = s1;
     p.alpha = alpha;
     p.sprite.visible = true;
+    return p;
   }
 
   /** scale 1 is a fighter; the ship goes up bigger. */
@@ -216,6 +267,56 @@ export class Effects {
     }
   }
 
+  /** The Christmas version of `explode`: ribbons and sparkles, and nobody the worse for it. */
+  celebrate(pos: THREE.Vector3, carry: THREE.Vector3, scale = 1) {
+    const v = new THREE.Vector3();
+    const star = (life: number, s0: number, s1: number, color: THREE.Color) => {
+      const p = this.emit(this.stars, pos, v, life, s0 * scale, s1 * scale, 1);
+      p.sprite.material.color.copy(color);
+      p.sprite.material.rotation = Math.random() * 1.6;
+    };
+    v.copy(carry).multiplyScalar(0.3);
+    star(0.35, 40, 130, PAPER[2]);
+    for (let i = 0; i < 16; i++) {
+      v.randomDirection().multiplyScalar((35 + Math.random() * 60) * scale).addScaledVector(carry, 0.3);
+      star(0.9 + Math.random() * 1.1, 22, 5, PAPER[i % PAPER.length]);
+    }
+    for (let i = 0; i < Math.round(44 * scale); i++) {
+      const r = this.ribbons[this.nextRibbon];
+      this.nextRibbon = (this.nextRibbon + 1) % MAX_RIBBONS;
+      r.pos.copy(pos);
+      r.vel.randomDirection().multiplyScalar((25 + Math.random() * 75) * scale).addScaledVector(carry, 0.45);
+      r.vel.y += 18;
+      r.rot.set(Math.random() * 6, Math.random() * 6, 0);
+      r.spin = 2 + Math.random() * 5;
+      r.size = 9 + Math.random() * 11;
+      r.life = 2.6 + Math.random() * 1.8;
+    }
+    this.ribbonMesh.visible = true;
+  }
+
+  private updateRibbons(dt: number) {
+    if (!this.ribbonMesh.visible) return;
+    let any = false;
+    for (let i = 0; i < MAX_RIBBONS; i++) {
+      const r = this.ribbons[i];
+      if (r.life <= 0) continue;
+      r.life -= dt;
+      any = true;
+      // Paper stops short in the air, then flutters down.
+      r.vel.multiplyScalar(1 - Math.min(1, dt * 1.7));
+      r.vel.y -= 16 * dt;
+      r.pos.addScaledVector(r.vel, dt);
+      r.pos.x += Math.sin(r.life * 4 + i) * 6 * dt;
+      r.rot.x += r.spin * dt;
+      r.rot.y += r.spin * 0.7 * dt;
+      if (r.life > 0) chunkM.compose(r.pos, chunkQ.setFromEuler(r.rot), chunkS.setScalar(r.size * Math.min(1, r.life * 1.5)));
+      this.ribbonMesh.setMatrixAt(i, r.life > 0 ? chunkM : GONE);
+    }
+    this.ribbonMesh.instanceMatrix.needsUpdate = true;
+    if (!any) this.ribbonMesh.visible = false;
+  }
+
   setViewport(heightPx: number, fovDeg: number) {
     this.trails.setViewport(heightPx, fovDeg);
   }
@@ -232,7 +333,8 @@ export class Effects {
   update(dt: number) {
     this.trails.update(dt);
     this.updateChunks(dt);
-    for (const list of [this.fire, this.smoke]) {
+    this.updateRibbons(dt);
+    for (const list of [this.fire, this.smoke, this.stars]) {
       for (const p of list) {
         if (p.age >= p.life) continue;
         p.age += dt;

@@ -3,7 +3,7 @@
  * Sixteen steps per bar; each pattern string is one bar ("x" = hit, "." = rest).
  */
 
-export type TrackName = 'title' | 'combat' | 'raid' | 'boss' | 'calm';
+export type TrackName = 'title' | 'combat' | 'raid' | 'boss' | 'calm' | 'jingle' | 'carol';
 
 interface Track {
   bpm: number;
@@ -19,11 +19,70 @@ interface Track {
   padVol: number;
   /** Melody: [bar, step, MIDI note, length in steps]. */
   lead: [number, number, number, number][];
+  /** A tune everyone knows: played on bells, every time round, band or no band. */
+  bells?: number;
 }
 
 const REST = '................';
 
+// "Jingle Bells" (James Pierpont, 1857: public domain). Verse, then chorus, in C.
+const C = [36, 60, 64, 67, 72];
+const F = [41, 60, 65, 69, 72];
+const G = [43, 59, 62, 67, 71];
+const D = [38, 60, 62, 66, 69];
+const JINGLE_CHORDS = [
+  C, C, C, F, F, G, G, C, C, C, C, F, F, G, G, C,
+  C, C, C, C, F, C, D, G, C, C, C, C, F, C, G, C,
+];
+/** Each bar as "note:quarters"; "-" is a rest. */
+const JINGLE_TUNE = [
+  '67:1 76:1 74:1 72:1', '67:3 67:.5 67:.5', '67:1 76:1 74:1 72:1', '69:4',
+  '69:1 77:1 76:1 74:1', '71:4', '79:1 79:1 77:1 74:1', '76:4',
+  '67:1 76:1 74:1 72:1', '67:4', '67:1 76:1 74:1 72:1', '69:3 69:1',
+  '69:1 77:1 76:1 74:1', '79:1 79:1 79:1 79:1', '81:1 79:1 77:1 74:1', '72:2 79:2',
+  '76:1 76:1 76:2', '76:1 76:1 76:2', '76:1 79:1 72:1.5 74:.5', '76:4',
+  '77:1 77:1 77:1.5 77:.5', '77:1 76:1 76:1 76:.5 76:.5', '76:1 74:1 74:1 76:1', '74:2 79:2',
+  '76:1 76:1 76:2', '76:1 76:1 76:2', '76:1 79:1 72:1.5 74:.5', '76:4',
+  '77:1 77:1 77:1.5 77:.5', '77:1 76:1 76:1 76:.5 76:.5', '79:1 79:1 77:1 74:1', '72:4',
+].flatMap((bar, b) => {
+  let step = 0;
+  return bar.split(' ').map((n): [number, number, number, number] => {
+    const [note, q] = n.split(':').map(Number);
+    const at = step;
+    step += q * 4;
+    return [b, at, note, q * 4];
+  });
+});
+
 const TRACKS: Record<TrackName, Track> = {
+  // Santa's round: the tune at a gallop, sleigh bells and all.
+  jingle: {
+    bpm: 184,
+    chords: JINGLE_CHORDS,
+    bass: 'x...x...x...x.x.',
+    kick: 'x.......x.......',
+    snare: '....x.......x...',
+    hat: 'x.x.x.x.x.x.x.x.',
+    arp: '..3...4...3...4.',
+    arpVol: 0.028,
+    padVol: 0.026,
+    lead: JINGLE_TUNE,
+    bells: 0.11,
+  },
+  // By the fire: before and after the flight.
+  carol: {
+    bpm: 120,
+    chords: JINGLE_CHORDS,
+    bass: 'x.......x.......',
+    kick: REST,
+    snare: REST,
+    hat: 'x...x...x...x...',
+    arp: '1.2.3.4.3.2.3.2.',
+    arpVol: 0.03,
+    padVol: 0.045,
+    lead: JINGLE_TUNE,
+    bells: 0.1,
+  },
   // Wide and unhurried: menus and results.
   title: {
     bpm: 96,
@@ -163,9 +222,19 @@ export class Music {
     if (tr.kick[s] === 'x') this.kick(t);
     if (tr.arp[s] !== '.') this.tone('triangle', hz(chord[Number(tr.arp[s])] + 12), t, len * 2.5, tr.arpVol, 5000);
     if (tr.hat[s] === 'x') this.hiss(t, 0.04, 7000, 'highpass', 0.05);
+    if (tr.bells) {
+      for (const [b, st, note, l] of tr.lead) {
+        if (b !== bar % tr.chords.length || st !== s) continue;
+        const ring = len * Math.max(4, l) * 1.3;
+        this.tone('triangle', hz(note), t, ring, tr.bells, 6000);
+        this.tone('sine', hz(note + 12), t, ring * 0.7, tr.bells * 0.45, 9000);
+        this.tone('sine', hz(note) * 5.4, t, 0.12, tr.bells * 0.16, 12000);
+      }
+    }
     if (!this.intense) return;
     if (tr.snare[s] === 'x') this.hiss(t, 0.16, 1900, 'bandpass', 0.2);
     // The melody rests every other time round, so it doesn't wear out.
+    if (tr.bells) return;
     const round = Math.floor(bar / tr.chords.length);
     if (round % 2 === 1) {
       for (const [b, st, note, l] of tr.lead) {

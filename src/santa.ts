@@ -7,6 +7,10 @@ import type { Terrain } from './terrain';
 /** A delivery flight: what the holiday mission is made of. */
 export interface EscortPlan {
   who: string; // on the HUD
+  /** The job, in words nobody can miss. */
+  orders: string;
+  why: string;
+  underFire: string;
   cargo: string; // "PRESENTS"
   stops: number;
   perStop: number;
