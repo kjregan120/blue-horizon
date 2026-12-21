@@ -185,10 +185,12 @@ export class Net {
       else this.onMessage(data.from, data.m);
     };
     let due = 0;
+    const line: (() => void)[] = []; // timers alone can swap two messages; a real line can't
     const late = <E>(fn: (e: E) => void) => !LAG ? fn : (e: E) => {
       const now = performance.now();
       due = Math.max(due, now + LAG * (0.8 + Math.random() * 0.4) + (Math.random() < 0.01 ? 400 : 0));
-      setTimeout(fn, due - now, e);
+      line.push(() => fn(e));
+      setTimeout(() => line.shift()!(), due - now);
     };
     ws.onmessage = late(read);
     ws.onclose = late(() => {

@@ -1,5 +1,5 @@
 import { DIFFICULTIES, type DifficultyName } from './difficulty';
-import { LOADOUTS, MISSIONS } from './missions';
+import { HOLIDAY, LOADOUTS, MISSIONS, SILENT_NIGHT, holidaySeason, missionAt } from './missions';
 import { MAX_SEATS, type Msg, type Net } from './net';
 import { CALL_SIGNS, COLORS } from './wingmen';
 
@@ -81,6 +81,12 @@ export class Lobby {
       b.addEventListener('click', () => this.choose(i, this.difficulty));
       $('sq-missions').append(b);
     });
+    if (holidaySeason()) {
+      const b = el('button', '★ SANTA') as HTMLButtonElement;
+      b.setAttribute('aria-label', SILENT_NIGHT.name);
+      b.addEventListener('click', () => this.choose(HOLIDAY, this.difficulty));
+      $('sq-missions').append(b);
+    }
     for (const name of Object.keys(DIFFICULTIES) as DifficultyName[]) {
       const b = el('button', DIFFICULTIES[name].label) as HTMLButtonElement;
       b.addEventListener('click', () => this.choose(this.mission, name));
@@ -128,7 +134,7 @@ export class Lobby {
     if (m.t !== 'setup' && m.t !== 'launch') return false;
     const mission = Number(m.mission);
     const difficulty = m.difficulty as DifficultyName;
-    if (from !== this.net.host || !MISSIONS[mission] || !Object.hasOwn(DIFFICULTIES, difficulty)) return true;
+    if (from !== this.net.host || !missionAt(mission) || !Object.hasOwn(DIFFICULTIES, difficulty)) return true;
     const changed = !this.known || mission !== this.mission || difficulty !== this.difficulty;
     this.mission = mission;
     this.difficulty = difficulty;
@@ -164,7 +170,8 @@ export class Lobby {
 
     const ready = host || this.known;
     $('sq-mission').textContent = ready
-      ? `MISSION ${this.mission + 1} · ${MISSIONS[this.mission].name} · ${DIFFICULTIES[this.difficulty].label}`
+      ? this.mission === HOLIDAY ? `★ ${SILENT_NIGHT.escort!.orders} ★ ${SILENT_NIGHT.name} · ${DIFFICULTIES[this.difficulty].label}`
+        : `MISSION ${this.mission + 1} · ${MISSIONS[this.mission].name} · ${DIFFICULTIES[this.difficulty].label}`
       : 'WAITING FOR THE HOST…';
     $('sq-setup').hidden = !host;
     const mark = (id: string, on: number) => [...$(id).querySelectorAll('button')].forEach((b, i) => {
@@ -174,7 +181,7 @@ export class Lobby {
     mark('sq-missions', this.mission);
     mark('sq-difficulty', Object.keys(DIFFICULTIES).indexOf(this.difficulty));
     mark('sq-loadout', this.pick);
-    $('sq-missions').querySelectorAll('button').forEach((b, i) => (b.disabled = i >= this.game.unlocked()));
+    $('sq-missions').querySelectorAll('button').forEach((b, i) => (b.disabled = !this.mayFly(i)));
 
     const start = $<HTMLButtonElement>('sq-start');
     start.hidden = !host && !(this.known && this.flying);
@@ -234,7 +241,7 @@ export class Lobby {
       await fn();
       this.busy = false;
       this.reset();
-      this.mission = Math.min(this.mission, this.game.unlocked() - 1);
+      if (!this.mayFly(this.mission)) this.mission = this.game.unlocked() - 1;
       this.show('room');
     } catch (e) {
       this.busy = false;
@@ -243,8 +250,13 @@ export class Lobby {
     }
   }
 
+  /** This pilot may host it: opened, or in season. */
+  private mayFly(mission: number) {
+    return mission === HOLIDAY ? holidaySeason() : mission < this.game.unlocked();
+  }
+
   private choose(mission: number, difficulty: DifficultyName) {
-    if (!this.net.isHost || mission >= this.game.unlocked()) return;
+    if (!this.net.isHost || !this.mayFly(mission)) return;
     this.mission = mission;
     this.difficulty = difficulty;
     this.game.click();

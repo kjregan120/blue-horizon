@@ -18,7 +18,7 @@ export function crowd(kinds: string, pilots: number) {
 }
 
 /** A squad's sky fills up further before the airbase stops launching. */
-export const crowded = (pilots: number) => Math.min(MAX_BANDITS, Math.round(5 * (1 + MORE * (pilots - 1))));
+export const crowded = (pilots: number, solo = 5) => Math.min(MAX_BANDITS, Math.round(solo * (1 + MORE * (pilots - 1))));
 
 /** Where the mission is. The host sends it when it changes, and to pilots who join or missed it. */
 export interface Stage extends Msg {

@@ -104,8 +104,12 @@ export const SILENT_NIGHT: Mission = {
   briefing: 'The bandits are after his sleigh. Stay close, and stop them before their missiles shake the presents out. Your own shots can\u2019t hurt him.',
   legs: [], boss: 'ship', bossHp: 0, escorts: '',
   mood: 'silent', palette: 'ice', region: [-6000, -24000], music: 'jingle', rank: 1, maxMissiles: 5, wind: 1,
-  escort: { who: 'SANTA', orders: 'PROTECT SANTA!!', why: 'HE\u2019S DELIVERING IN ENEMY AIRSPACE', underFire: 'SANTA IS UNDER ATTACK!!', cargo: 'PRESENTS', stops: 6, perStop: 10, waves: ['FFF', 'FFFF', 'FFDD', 'FFFDD', 'FFDDH', 'FFFDDH'], hits: 10 },
+  escort: { who: 'SANTA', orders: 'PROTECT SANTA!!', why: 'HE\u2019S DELIVERING IN ENEMY AIRSPACE', underFire: 'SANTA IS UNDER ATTACK!!', cargo: 'PRESENTS', stops: 6, perStop: 10, waves: ['FFF', 'FFFF', 'FFDD', 'FFFDD', 'FFDDH', 'FFFDDH'], hits: 10, lose: 3 },
 };
+
+/** Its number in a squad's messages: the button after the campaign's. */
+export const HOLIDAY = MISSIONS.length;
+export const missionAt = (i: number): Mission | undefined => (i === HOLIDAY ? SILENT_NIGHT : MISSIONS[i]);
 
 const DAY = new Date();
 /** The button shows from 1 December to 6 January, by this device's date. */

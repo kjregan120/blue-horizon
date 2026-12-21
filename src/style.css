@@ -286,3 +286,5 @@ button:focus-visible, input:focus-visible { outline: 2px solid #ffd9a0; outline-
 @media (orientation: portrait) and (pointer: coarse) {
   #rotate { display: flex; }
 }
+/* Eight pilots, Santa and his presents still fit a phone. */
+@media (max-height: 420px) { #results h2 { font-size: 22px; } #rs-rows { margin: 0.2em 0; } #rs-rows div { padding-bottom: 1px; } #results .start { margin-top: 0.4em; } }

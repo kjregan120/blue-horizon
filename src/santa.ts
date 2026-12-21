@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { radialTexture } from './fx';
 import type { Missile, Missiles } from './missiles';
+import { Clock, numbers } from './net';
 import { colorize, mergeNonIndexed, type Jet } from './player';
 import type { Terrain } from './terrain';
 
@@ -17,6 +18,7 @@ export interface EscortPlan {
   /** One wave on the way to each stop. */
   waves: string[];
   hits: number; // he can take this many before he heads home
+  lose: number; // presents shaken out by each
 }
 
 export interface Village {
@@ -32,7 +34,7 @@ export interface EscortEvents {
   served(stop: number): void;
   leaving(early: boolean): void;
   gone(): void;
-  rolled(): void;
+  rolled(side: number): void;
   flares(): void;
   teleport(from: THREE.Vector3, to: THREE.Vector3): void;
 }
@@ -42,7 +44,6 @@ const TURN = 0.55;
 const CIRCLE = 330; // metres from the village while delivering
 const OVER = 210; // and above it
 const DELIVER = 11; // seconds
-const LOSE = 3; // presents shaken out by a hit
 const ROLL_TIME = 0.95;
 const ROLL_EVERY = 8;
 const ROLL_FROM = 420; // metres: a missile this close sets him rolling
@@ -53,6 +54,17 @@ const TELEPORT_FROM = 150;
 const UP = new THREE.Vector3(0, 1, 0);
 
 type Mode = 'fly' | 'deliver' | 'leave' | 'gone';
+const MODES: Mode[] = ['fly', 'deliver', 'leave', 'gone'];
+
+/** Where the host of a squad says he is. */
+interface Sample {
+  at: number;
+  pos: THREE.Vector3;
+  fwd: THREE.Vector3;
+  bank: number;
+}
+const DELAY = 160; // ms in the past that he's drawn for the others, as the bandits are
+const GUESS = 300;
 
 const want = new THREE.Vector3();
 const tmp = new THREE.Vector3();
@@ -103,6 +115,8 @@ export class Santa implements Jet {
   private deer: THREE.Mesh[] = [];
   private nose: THREE.Sprite;
   private homes = new THREE.Group();
+  private samples: Sample[] = [];
+  private clock = new Clock();
 
   constructor(scene: THREE.Scene, private terrain: Terrain) {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.7, emissive: '#ffffff', emissiveIntensity: 0.07 });
@@ -188,6 +202,7 @@ export class Santa implements Jet {
     this.active = this.group.visible = this.homes.visible = false;
     this.mode = 'gone';
     this.villages = [];
+    this.samples.length = 0;
     for (const g of this.gifts) {
       g.life = 0;
       g.mesh.visible = false;
@@ -233,6 +248,76 @@ export class Santa implements Jet {
   }
   get leftEarly() {
     return this.early;
+  }
+
+  // ---- squads: the host flies him and reports it, the others draw him
+
+  /** For the squad. */
+  report() {
+    const r = (n: number, k: number) => Math.round(n * k) / k;
+    return [
+      MODES.indexOf(this.mode), ...this.pos.toArray().map((n) => r(n, 10)), ...this.fwd.toArray().map((n) => r(n, 1e3)),
+      Math.round(this.speed), r(this.bank, 100), this.stop, this.sack, this.delivered, r(this.cheer, 100), Math.ceil(this.magic),
+    ];
+  }
+
+  /** The host's report, stamped with its clock. Damaged ones are ignored. */
+  hear(at: number, row: unknown) {
+    const last = this.samples[this.samples.length - 1];
+    if (!this.active || !numbers(row, 14) || (last && at <= last.at)) return;
+    const [mode, x, y, z, dx, dy, dz, speed, bank, stop, sack, delivered, cheer, magic] = row;
+    if (!MODES[mode] || !(stop >= 0 && stop <= this.villages.length)) return;
+    const pos = new THREE.Vector3(x, y, z);
+    // He doesn't glide through a teleport.
+    if (last && pos.distanceTo(last.pos) > 60 + (speed * (at - last.at)) / 700) this.samples.length = 0;
+    this.clock.hear(at, !last);
+    this.samples.push({ at, pos, fwd: new THREE.Vector3(dx, dy, dz).normalize(), bank });
+    if (this.samples.length > 20) this.samples.shift();
+    if (last) {
+      // What he dropped and what he lost since then, for show.
+      for (let i = Math.min(8, delivered - this.delivered); i > 0 && this.next; i--) this.throwGift(true, this.next.pos);
+      for (let i = Math.min(8, this.sack + this.delivered - sack - delivered); i > 0; i--) this.throwGift(false);
+    }
+    this.mode = MODES[mode];
+    this.speed = speed;
+    this.stop = stop;
+    this.sack = sack;
+    this.delivered = delivered;
+    this.hits = this.plan.hits * (1 - cheer);
+    this.magic = magic;
+    this.villages.forEach((v, i) => (v.done = i < stop));
+    this.group.visible = this.mode !== 'gone';
+  }
+
+  /** `update` for pilots who aren't the host: fly along the reports. */
+  follow(dt: number) {
+    if (!this.active) return;
+    this.t += dt;
+    this.magic = Math.max(0, this.magic - dt);
+    this.rollT = Math.max(0, this.rollT - dt);
+    this.updateGifts(dt);
+    const s = this.samples;
+    if (!s.length) return;
+    const at = this.clock.now - DELAY;
+    while (s.length > 2 && s[1].at <= at) s.shift();
+    const [a, b] = s;
+    if (b && at < b.at) {
+      const k = THREE.MathUtils.clamp((at - a.at) / (b.at - a.at), 0, 1);
+      this.pos.lerpVectors(a.pos, b.pos, k);
+      this.fwd.lerpVectors(a.fwd, b.fwd, k).normalize();
+      this.bank = a.bank + (b.bank - a.bank) * k;
+    } else {
+      const l = b ?? a;
+      this.fwd.copy(l.fwd);
+      this.pos.copy(l.pos).addScaledVector(l.fwd, (this.speed * THREE.MathUtils.clamp(at - l.at, 0, GUESS)) / 1000);
+      this.bank = l.bank;
+    }
+    this.place(dt);
+  }
+
+  roll(side: number) {
+    this.rollT = ROLL_TIME;
+    this.rollSide = side;
   }
 
   /** `guard`: the nearest pilot, so he never runs away from them. */
@@ -354,10 +439,9 @@ export class Santa implements Jet {
       ev.flares();
     } else if (dist < ROLL_FROM && this.rollCool <= 0) {
       this.rollCool = ROLL_EVERY;
-      this.rollT = ROLL_TIME;
-      this.rollSide = Math.random() < 0.5 ? -1 : 1;
+      this.roll(Math.random() < 0.5 ? -1 : 1);
       if (Math.random() < 0.7) near.mate = null; // shaken off
-      ev.rolled();
+      ev.rolled(this.rollSide);
     } else if (dist < TELEPORT_FROM && this.magic <= 0) {
       this.teleport(missiles, ev);
     }
@@ -380,7 +464,7 @@ export class Santa implements Jet {
   struck(ev: EscortEvents) {
     if (!this.inPlay) return;
     this.hits++;
-    const lost = Math.min(LOSE, Math.max(0, this.sack - this.toDropNow));
+    const lost = Math.min(this.plan.lose, Math.max(0, this.sack - this.toDropNow));
     this.sack -= lost;
     for (let i = 0; i < lost; i++) this.throwGift(false);
     ev.hit(lost);

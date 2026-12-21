@@ -1,7 +1,7 @@
 # Blue Horizon — Operation Silent Night Plan
 
 **Goal:** a Christmas mission. Santa is delivering presents through restricted airspace; protect him.
-**Status:** plan agreed 2026-12-20; steps N1 and N2 next. Target: live by 2026-12-24.
+**Status:** plan agreed 2026-12-20; steps N1 to N4 built and tested on this PC; N5 (release) next. Target: live by 2026-12-24.
 **Branch:** `silent-night`. Zero Sparse publishes `main`, so nothing here can reach players until it is merged.
 **Server:** no change.
 

@@ -47,10 +47,10 @@ export function recordSquad(score: number) {
 const HOLIDAY_KEY = 'blue-horizon-silent-night';
 
 /** The holiday mission has a best of its own. */
-export const holidayBest = () => Math.max(0, Math.floor(Number(store.get(HOLIDAY_KEY))) || 0);
-export function recordHoliday(score: number) {
-  if (score <= holidayBest()) return false;
-  store.set(HOLIDAY_KEY, String(score));
+export const holidayBest = (squad = false) => Math.max(0, Math.floor(Number(store.get(HOLIDAY_KEY + (squad ? '-squad' : '')))) || 0);
+export function recordHoliday(score: number, squad = false) {
+  if (score <= holidayBest(squad)) return false;
+  store.set(HOLIDAY_KEY + (squad ? '-squad' : ''), String(score));
   return true;
 }
 
