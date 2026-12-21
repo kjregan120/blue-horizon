@@ -39,6 +39,15 @@ export interface HudState {
   /** White flash from a close explosion, 0..1. */
   glare: number;
   popups: Popup[];
+  /** Teammates in sight; empty in solo play. */
+  mates: Mate[];
+}
+
+/** A teammate in the air. */
+export interface Mate {
+  name: string;
+  color: string;
+  pos: THREE.Vector3;
 }
 
 /** Points floating up from where they were earned. */
@@ -633,6 +642,25 @@ export class Hud {
     ctx.strokeStyle = GREEN;
     ctx.fillStyle = GREEN;
 
+    // ---- teammates: a name over each jet ----
+    ctx.textAlign = 'center';
+    ctx.font = `bold ${Math.round(9 * u)}px ui-monospace, monospace`;
+    for (const t of s.mates) {
+      const at = this.toScreen(t.pos, s.camera);
+      if (!at.front || at.x < 0 || at.x > w || at.y < 0 || at.y > h) continue;
+      const dist = t.pos.distanceTo(s.camera.position);
+      const y = at.y - Math.max(10 * u, (6 * f) / Math.max(dist, 1));
+      ctx.fillStyle = t.color;
+      ctx.beginPath();
+      ctx.moveTo(at.x, y);
+      ctx.lineTo(at.x - 4 * u, y - 5 * u);
+      ctx.lineTo(at.x + 4 * u, y - 5 * u);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillText(`${t.name} ${(dist / 1000).toFixed(1)}`, at.x, y - 11 * u);
+    }
+    ctx.fillStyle = GREEN;
+
     // ---- radar (top-left) ----
     const rr = 38 * u;
     const rcx = rr + 14 * u + safeLeft();
@@ -654,10 +682,9 @@ export class Hud {
     const range = 5000;
     const sh = Math.sin(p.heading);
     const ch = Math.cos(p.heading);
-    for (const e of s.enemies) {
-      if (!e.alive) continue;
-      const dx = e.pos.x - p.pos.x;
-      const dz = e.pos.z - p.pos.z;
+    const blip = (pos: THREE.Vector3, ds: number, color: string, round = false) => {
+      const dx = pos.x - p.pos.x;
+      const dz = pos.z - p.pos.z;
       // Rotate into the jet's frame: forward = up on the radar.
       const lx = dx * ch - dz * sh;
       const lz = dx * sh + dz * ch;
@@ -668,9 +695,18 @@ export class Hud {
         rx /= len;
         ry /= len;
       }
-      ctx.fillStyle = e.boss ? AMBER : Math.hypot(dx, dz) < 1400 ? RED : GREEN;
-      const ds = e.boss ? 7 : 4;
-      ctx.fillRect(rcx + rx * rr - (ds / 2) * u, rcy + ry * rr - (ds / 2) * u, ds * u, ds * u);
+      ctx.fillStyle = color;
+      if (round) {
+        ctx.beginPath();
+        ctx.arc(rcx + rx * rr, rcy + ry * rr, (ds / 2) * u, 0, Math.PI * 2);
+        ctx.fill();
+      } else ctx.fillRect(rcx + rx * rr - (ds / 2) * u, rcy + ry * rr - (ds / 2) * u, ds * u, ds * u);
+    };
+    for (const t of s.mates) blip(t.pos, 5, t.color, true);
+    for (const e of s.enemies) {
+      if (!e.alive) continue;
+      const near = Math.hypot(e.pos.x - p.pos.x, e.pos.z - p.pos.z) < 1400;
+      blip(e.pos, e.boss ? 7 : 4, e.boss ? AMBER : near ? RED : GREEN);
     }
     ctx.fillStyle = GREEN;
     ctx.beginPath();

@@ -34,6 +34,7 @@
     <p class="help mobile">Left thumb: fly &nbsp;·&nbsp; Right thumb: guns, missiles, flares &amp; boost</p>
     <p class="tag" id="best"></p>
     <div class="pills">
+      <button class="pill" id="btn-squad">FLY TOGETHER</button>
       <button class="pill settings-btn">SETTINGS</button>
       <button class="pill" id="btn-scores">BEST RUNS</button>
       <button class="pill sound-btn">SOUND: ON</button>
@@ -61,6 +62,48 @@
     </div>
   </div>
 
+  <div id="squad" class="overlay" hidden>
+    <div id="sq-page-start">
+      <h2>FLY TOGETHER</h2>
+      <p>Up to 8 pilots, each on their own device. One creates a game and reads out its code; the others join with it.</p>
+      <div class="pills">
+        <button class="pill ask" id="sq-create">CREATE GAME</button>
+        <button class="pill ask" id="sq-to-join">JOIN GAME</button>
+        <button class="pill" id="sq-back">BACK</button>
+      </div>
+    </div>
+    <form id="sq-join" hidden>
+      <label for="sq-input">Your squad's 5-digit code</label>
+      <input id="sq-input" inputmode="numeric" autocomplete="off" maxlength="9" />
+      <div class="pills">
+        <button class="pill ask" type="submit">JOIN GAME</button>
+        <button class="pill" type="button" id="sq-join-back">BACK</button>
+      </div>
+    </form>
+    <div id="sq-room" hidden>
+      <div>
+        <p class="tag">Read this code to your wingmen</p>
+        <p id="sq-code"></p>
+        <ol id="sq-roster" aria-label="Pilots"></ol>
+      </div>
+      <div>
+        <p class="tag" id="sq-mission"></p>
+        <div id="sq-setup">
+          <div class="seg" id="sq-missions" role="group" aria-label="Mission"></div>
+          <div class="seg" id="sq-difficulty" role="group" aria-label="Difficulty"></div>
+        </div>
+        <p class="tag">Your missiles</p>
+        <div class="seg" id="sq-loadout" role="group" aria-label="Missiles"></div>
+        <p id="sq-wait" role="status"></p>
+        <div class="pills">
+          <button class="pill go" id="sq-start">START</button>
+          <button class="pill" id="sq-leave">LEAVE</button>
+        </div>
+      </div>
+    </div>
+    <p id="sq-note" role="alert"></p>
+  </div>
+
   <div id="results" class="overlay" hidden>
     <h2 id="rs-title">MISSION COMPLETE</h2>
     <div id="rs-rows"></div>
@@ -78,7 +121,7 @@
   <div id="fade"></div>
 
   <div id="pause" class="overlay" hidden>
-    <h2>PAUSED</h2>
+    <h2 id="pause-title">PAUSED</h2>
     <p class="start">TAP TO RESUME</p>
     <div class="pills">
       <button class="pill settings-btn">SETTINGS</button>

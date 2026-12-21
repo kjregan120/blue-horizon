@@ -18,8 +18,11 @@ import { DIFFICULTIES, type Difficulty, type DifficultyName } from './difficulty
 import { saveSettings, settings } from './settings';
 import { recordRun, topRuns } from './scores';
 import { Pilot } from './pilot';
+import { Net } from './net';
+import { Lobby } from './squad';
+import { CALL_SIGNS, Wingmen, poseOf } from './wingmen';
 
-type GameState = 'title' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
+type GameState = 'title' | 'squad' | 'loadout' | 'flight' | 'down' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
 type Phase = 'leg' | 'tanker' | 'boss' | 'approach';
 
@@ -78,6 +81,8 @@ const boss = new Boss(scene, fx);
 const refuel = new Refuel(scene);
 const approach = new Approach(scene);
 const terrain = new Terrain(scene);
+const net = new Net();
+const wingmen = new Wingmen(scene);
 const groundAt = (x: number, z: number) => terrain.ground(x, z);
 const seabed = (x: number, z: number) => terrain.height(x, z);
 player.ground = enemies.ground = missiles.ground = guns.ground = groundAt;
@@ -243,6 +248,7 @@ function listRuns() {
 }
 /** Save the score so far. True if this run is now the best one. */
 function saveRun() {
+  if (net.active) return false; // best runs are for solo play
   const place = recordRun({ id: runId, score, mission: missionIndex + 1, mode: settings.difficulty });
   showBest();
   return place === 0;
@@ -256,13 +262,104 @@ function showBest() {
 showBest();
 
 function showOverlay(el: HTMLElement) {
-  for (const o of [titleEl, loadoutEl, overEl, resultsEl]) o.hidden = o !== el;
+  for (const o of [titleEl, lobby.root, loadoutEl, overEl, resultsEl]) o.hidden = o !== el;
+  pauseEl.hidden = true;
   overlayShownAt = performance.now();
 }
 /** Ignore taps that arrive right after an overlay appears (a thumb still on a button). */
 const overlayReady = (ms = 400) => performance.now() - overlayShownAt > ms;
 
 // ---------------------------------------------------------------- mission flow
+
+/** Flying with others: create or join, then missions start from the squad's own screen. */
+const lobby = new Lobby(net, {
+  unlocked: () => unlocked,
+  click: () => sound.ui(),
+  back: () => {
+    backToSolo();
+    state = 'title';
+    showOverlay(titleEl);
+  },
+  preview: (m, d) => {
+    level = DIFFICULTIES[d];
+    applyMission(m);
+  },
+  launch: (m, d, pick) => {
+    leaveFlight();
+    level = DIFFICULTIES[d]; // the host's choice; this pilot's own setting stays as it was
+    score = 0;
+    runId = Date.now();
+    me.seat = net.seat;
+    me.lives = level.lives;
+    applyMission(m);
+    startMission(LOADOUTS[pick]);
+  },
+});
+
+/** Out of a squad: this pilot's own difficulty again, and only missions they have opened. */
+function backToSolo() {
+  level = DIFFICULTIES[settings.difficulty];
+  applyMission(Math.min(missionIndex, unlocked - 1));
+}
+
+function showSquad(note = '') {
+  leaveFlight();
+  if (!net.active) backToSolo();
+  state = 'squad';
+  lobby.open(missionIndex, settings.difficulty, note);
+  lobby.landed();
+  showOverlay(lobby.root);
+  sound.play('title');
+}
+
+net.onChange = () => lobby.draw();
+net.onArrive = (seat) => {
+  lobby.arrived(seat);
+  if (state === 'flight') flash(`${CALL_SIGNS[seat]} IS HERE`, 1.6);
+};
+net.onAway = (seat) => void wingmen.lose(seat);
+net.onGone = (seat) => {
+  wingmen.remove(seat);
+  if (state === 'flight') flash(`${CALL_SIGNS[seat]} LEFT`, 1.6);
+};
+net.onEnd = (why) => {
+  wingmen.clear();
+  lobby.reset();
+  showSquad(why);
+};
+net.onMessage = (from, m) => {
+  if (lobby.hear(from, m)) return;
+  if (m.t === 'pose') wingmen.hear(from, m);
+  else if (m.t === 'gone') {
+    const at = wingmen.lose(from);
+    if (at && m.boom && state === 'flight') {
+      fx.explode(at, new THREE.Vector3());
+      sound.explosion(at.distanceTo(player.pos));
+      flash(`${CALL_SIGNS[from]} IS DOWN`, 1.6);
+    }
+  }
+};
+
+const POSE_GAP = 1 / 15;
+let poseT = 0;
+let seen = false; // the squad can see us
+/** Tell the squad where we are, or once that we're out of sight. */
+function sendPose(dt: number, flying: boolean) {
+  if (!net.active) {
+    seen = false;
+    return;
+  }
+  if (!flying) {
+    if (seen) net.send({ t: 'gone', boom: state === 'down' ? 1 : 0 });
+    seen = false;
+    return;
+  }
+  poseT += dt;
+  if (seen && poseT < POSE_GAP) return;
+  poseT = seen ? Math.min(poseT - POSE_GAP, POSE_GAP) : 0;
+  seen = true;
+  net.sendLossy(poseOf(player));
+}
 
 function clearCombat() {
   enemies.clear();
@@ -341,6 +438,11 @@ function startMission(pick: Loadout) {
   missiles.playerSpec = pick.spec;
   lock.configure(pick.cone, pick.range, pick.lockTime * level.lockTime);
   player.reset();
+  if (net.active) {
+    // Line abreast in seat order, so nobody starts inside a teammate.
+    player.pos.x += Math.ceil(me.seat / 2) * (me.seat % 2 ? 70 : -70);
+    player.pos.z += Math.ceil(me.seat / 2) * 40;
+  }
   clearCombat();
   boss.hide();
   approach.end();
@@ -363,7 +465,7 @@ function startMission(pick: Loadout) {
   touchEl.classList.toggle('tilt', input.tilting);
   sound.play(mission.music);
   flash(`MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
-  for (const o of [titleEl, loadoutEl, overEl, resultsEl]) o.hidden = true;
+  for (const o of [titleEl, lobby.root, loadoutEl, overEl, resultsEl]) o.hidden = true;
 }
 
 function updateLeg(dt: number) {
@@ -598,6 +700,11 @@ function showResults() {
 }
 
 function leaveResults() {
+  if (net.active) {
+    if (missionIndex < MISSIONS.length - 1) missionIndex++;
+    showSquad();
+    return;
+  }
   if (missionIndex < MISSIONS.length - 1) {
     missionIndex++;
     me.lives = Math.min(level.lives, me.lives + 1); // a fresh jet from the carrier
@@ -895,6 +1002,16 @@ function wakeFromGesture() {
   }
 }
 
+function tryAgain() {
+  if (net.active) showSquad();
+  else showLoadout(true);
+}
+onPress($('btn-squad'), () => {
+  wakeFromGesture();
+  sound.ui();
+  showSquad();
+});
+
 titleEl.addEventListener('pointerup', () => {
   wakeFromGesture();
   sound.ui();
@@ -903,7 +1020,7 @@ titleEl.addEventListener('pointerup', () => {
 overEl.addEventListener('pointerup', () => {
   if (!overlayReady(800)) return;
   wakeFromGesture();
-  showLoadout(true);
+  tryAgain();
 });
 resultsEl.addEventListener('pointerup', () => {
   if (overlayReady(1200)) leaveResults();
@@ -918,7 +1035,7 @@ for (const btn of loadoutEl.querySelectorAll<HTMLButtonElement>('button[data-loa
 }
 
 addEventListener('keydown', (e) => {
-  if (e.repeat) return;
+  if (e.repeat || (e.target instanceof HTMLInputElement && e.code !== 'Escape')) return; // typing, not flying
   if (e.code === 'KeyM') {
     toggleSound();
     if (state === 'flight') flash(soundBtns[0].textContent!, 1.2);
@@ -934,7 +1051,7 @@ addEventListener('keydown', (e) => {
     wakeFromGesture();
     showLoadout(true);
   } else if (state === 'over' && go && overlayReady(800)) {
-    showLoadout(true);
+    tryAgain();
   } else if (state === 'results' && go && overlayReady(1200)) {
     leaveResults();
   } else if (state === 'loadout' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
@@ -946,21 +1063,24 @@ addEventListener('keydown', (e) => {
     wakeFromGesture();
     startMission(LOADOUTS[Number(e.code.slice(5)) - 1]);
   } else if (e.code === 'Escape' || e.code === 'KeyP') {
-    if (state === 'paused') resume();
+    if (!pauseEl.hidden) resume();
     else pause();
   }
 });
 function pause() {
   if (state !== 'flight' && state !== 'down') return;
+  armQuit(false);
+  pauseEl.hidden = false;
+  $('pause-title').textContent = net.active ? 'SQUAD STILL FLYING' : 'PAUSED';
+  if (net.active) return; // the others don't stop, so neither does the game
   stateBeforePause = state;
   state = 'paused';
-  pauseEl.hidden = false;
-  armQuit(false);
   sound.suspend();
 }
 function resume() {
-  state = stateBeforePause;
   pauseEl.hidden = true;
+  if (state !== 'paused') return; // a squad's menu: the game never stopped
+  state = stateBeforePause;
   input.recenter();
   touchEl.classList.toggle('tilt', input.tilting);
   sound.resume();
@@ -969,6 +1089,20 @@ function resume() {
 /** Back to the title; the score so far still counts. */
 function quit() {
   saveRun();
+  net.leave();
+  lobby.reset();
+  leaveFlight();
+  backToSolo();
+  state = 'title';
+  showOverlay(titleEl);
+  sound.resume();
+  sound.play('title');
+  last = performance.now();
+}
+/** Clear away whatever mission is being flown. */
+function leaveFlight() {
+  sendPose(0, false);
+  wingmen.clear();
   pauseEl.hidden = true;
   approach.end();
   refuel.end();
@@ -977,17 +1111,12 @@ function quit() {
   afterFn = fadeThen = null;
   fade = fadeDir = 0;
   messageAlpha = shake = damageFlash = 0;
-  applyMission(missionIndex);
-  state = 'title';
-  showOverlay(titleEl);
-  sound.resume();
-  sound.play('title');
-  last = performance.now();
+  fadeEl.style.opacity = '0';
 }
 pauseEl.addEventListener('pointerup', resume);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    pause();
+    if (!net.active) pause();
     sound.suspend(); // menus have music too
   } else if (state !== 'paused' || panel) sound.resume();
 });
@@ -1042,7 +1171,7 @@ function frame(now: number) {
     }
   }
 
-  const menu = state === 'title' || state === 'over' || state === 'loadout';
+  const menu = state === 'title' || state === 'squad' || state === 'over' || state === 'loadout';
   if (menu) {
     // Attract mode: weave across the islands, rising and falling with the land.
     attract.x = Math.sin(time * 0.25) * 0.55;
@@ -1191,6 +1320,8 @@ function frame(now: number) {
   fadeEl.style.opacity = String(fade);
 
   const combatHud = state === 'flight' && (phase === 'leg' || phase === 'boss');
+  sendPose(dt, combatHud);
+  wingmen.update(combatHud);
   me.shield = Math.max(0, me.shield - dt);
   damageFlash = Math.max(0, damageFlash - dt);
   const threats = combatHud ? missiles.threats() : [];
@@ -1296,6 +1427,7 @@ function frame(now: number) {
       rush: calmMotion ? 0 : rush,
       glare: calmMotion ? 0 : glare,
       popups,
+      mates: wingmen.list.filter((t) => t.visible),
     });
     hud.drawMirror(mirrorOpen);
   } else {
@@ -1341,11 +1473,12 @@ function renderMirror(dt: number, show: boolean) {
   showJet.visible = false;
 }
 const mirrorSize = new THREE.Vector2();
+if (net.resume()) showSquad(); // reloaded while in a squad
 requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
+    net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
     settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (me.armor = a),
     setFuel: (f: number) => (me.fuel = f),
