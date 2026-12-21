@@ -39,6 +39,10 @@ export interface HudState {
   /** White flash from a close explosion, 0..1. */
   glare: number;
   popups: Popup[];
+  /** How far the view leans (the jet's roll, or less when the mouse flies). */
+  roll: number;
+  /** Where the mouse points, or null when it isn't steering. */
+  aim: THREE.Vector3 | null;
   /** Teammates in sight; empty in solo play. */
   mates: Mate[];
 }
@@ -502,7 +506,7 @@ export class Hud {
     ctx.rect(cx - 120 * u, cy - 110 * u, 240 * u, 220 * u);
     ctx.clip();
     ctx.translate(cx, cy);
-    ctx.rotate(p.roll);
+    ctx.rotate(s.roll);
     ctx.font = `${Math.round(9 * u)}px ui-monospace, monospace`;
     for (let deg = -80; deg <= 80; deg += 10) {
       const a = THREE.MathUtils.degToRad(deg) - p.pitch;
@@ -558,6 +562,29 @@ export class Hud {
         ctx.lineTo(cx + sx * b, cy + sy * b);
       }
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // ---- mouse: where the nose is heading ----
+    if (s.aim) {
+      const a = this.toScreen(rel.copy(s.camera.position).addScaledVector(s.aim, 1000), s.camera);
+      const r = 17 * u;
+      const d = Math.hypot(a.x - cx, a.y - cy);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      if (d > r + 26 * u) {
+        // A faint line from the gun cross shows which way the jet is turning.
+        const nx = (a.x - cx) / d;
+        const ny = (a.y - cy) / d;
+        ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+        ctx.beginPath();
+        ctx.moveTo(cx + nx * 24 * u, cy + ny * 24 * u);
+        ctx.lineTo(a.x - nx * r, a.y - ny * r);
+        ctx.stroke();
+      }
       ctx.restore();
     }
 

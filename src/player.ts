@@ -51,13 +51,15 @@ export class Player {
     this.speed = CRUISE;
   }
 
-  update(dt: number, input: Pick<Input, 'x' | 'y' | 'boost'>) {
+  update(dt: number, input: Pick<Input, 'x' | 'y' | 'boost'> & { pull?: number }) {
     const targetRoll = -input.x * MAX_ROLL;
     this.roll += (targetRoll - this.roll) * Math.min(1, dt * 4.5);
 
     // Pulling back while banked mostly tightens the turn instead of climbing.
     const bankAmt = Math.abs(Math.sin(this.roll));
-    const pull = Math.max(0, input.y) * bankAmt;
+    // (The mouse asks for that part on its own, to turn hard without climbing.)
+    const tight = Math.max(0, input.y, input.pull ?? 0);
+    const pull = tight * bankAmt;
     if (input.y > 0) this.pitch += input.y * PITCH_RATE * (1 - 0.75 * bankAmt) * dt;
     else if (input.y < 0) this.pitch += input.y * PITCH_RATE * dt;
     else this.pitch -= this.pitch * Math.min(1, dt * 0.5);
@@ -85,7 +87,7 @@ export class Player {
     this.heading += Math.sin(this.roll) * (turnK + pull * 0.75) * dt;
     this.pulling = pull > 0.4;
     // A "hard break": banked well over and pulling, or a full-stick pull.
-    this.breaking = (bankAmt > 0.4 && input.y > 0.25) || input.y > 0.8;
+    this.breaking = (bankAmt > 0.4 && tight > 0.25) || input.y > 0.8;
 
     this.boosting = input.boost;
     const target = (input.boost ? BOOST : CRUISE) - this.pitch * 40 - pull * 35;

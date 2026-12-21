@@ -920,6 +920,7 @@ function startMission(pick: Loadout) {
   sound.play(mission.music);
   flash(`MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
   for (const o of [titleEl, lobby.root, loadoutEl, overEl, resultsEl]) o.hidden = true;
+  syncMouse(); // while the click that started this still counts
 }
 
 function updateLeg(dt: number) {
@@ -1457,17 +1458,29 @@ let panel: HTMLElement | null = null;
 const settingsEl = $('settings');
 const noteEl = $('set-note');
 const segments = [...settingsEl.querySelectorAll<HTMLElement>('.seg')];
-const sliders = [...settingsEl.querySelectorAll<HTMLInputElement>('input')];
+const sliders = [...settingsEl.querySelectorAll<HTMLInputElement>('input[data-volume]')];
+
+const mouseSpeed = $('mouse-speed') as HTMLInputElement;
+mouseSpeed.addEventListener('input', () => {
+  settings.mouseSpeed = Number(mouseSpeed.value);
+  saveSettings();
+});
+// Only where there is a mouse.
+const hasMouse = matchMedia('(any-pointer: fine)').matches;
+document.querySelectorAll<HTMLElement>('.mouse-set').forEach((el) => (el.hidden = !hasMouse));
+$('mouse-help').hidden = settings.mouse !== 'fly';
 
 function showSettings() {
   for (const seg of segments) {
-    const value = settings[seg.dataset.set as 'steer' | 'stickUp' | 'picture'];
+    const value = settings[seg.dataset.set as 'steer' | 'stickUp' | 'picture' | 'mouse' | 'mouseUp'];
     for (const b of seg.querySelectorAll('button')) {
       b.classList.toggle('on', b.dataset.value === value);
       b.setAttribute('aria-pressed', String(b.dataset.value === value));
     }
   }
   for (const s of sliders) s.value = String(settings[s.dataset.volume as 'music' | 'effects']);
+  mouseSpeed.value = String(settings.mouseSpeed);
+  $('mouse-help').hidden = settings.mouse !== 'fly';
   touchEl.classList.toggle('tilt', input.tilting);
 }
 function openPanel(el: HTMLElement) {
@@ -1619,15 +1632,28 @@ addEventListener('keydown', (e) => {
     wakeFromGesture();
     startMission(LOADOUTS[Number(e.code.slice(5)) - 1]);
   } else if (e.code === 'Escape' || e.code === 'KeyP') {
+    // The same press that freed the mouse has already opened the menu.
+    if (e.code === 'Escape' && performance.now() - mouseLostAt < 400) return;
     if (!pauseEl.hidden) resume();
     else pause();
   }
 });
+/** The game holds the mouse only while there's a jet to fly and no menu over it. */
+function syncMouse() {
+  input.mouse.want((state === 'flight' || state === 'down') && pauseEl.hidden && !panel && settings.mouse === 'fly' && !document.hidden);
+}
+let mouseLostAt = -1e9;
+// Esc gives the mouse back to the browser, which may keep the key press to itself.
+input.mouse.onLost = () => {
+  mouseLostAt = performance.now();
+  pause();
+};
 function pause() {
   if (!inMission()) return;
   armQuit(false);
   lobby.draw(); // the pilot list
   pauseEl.hidden = false;
+  syncMouse();
   $('pause-title').textContent = net.active ? 'SQUAD STILL FLYING' : 'PAUSED';
   if (net.active) return; // the others don't stop, so neither does the game
   stateBeforePause = state;
@@ -1636,8 +1662,9 @@ function pause() {
 }
 function resume() {
   pauseEl.hidden = true;
-  if (state !== 'paused') return; // a squad's menu: the game never stopped
-  state = stateBeforePause;
+  if (state === 'paused') state = stateBeforePause;
+  else return syncMouse(); // a squad's menu: the game never stopped
+  syncMouse();
   input.recenter();
   touchEl.classList.toggle('tilt', input.tilting);
   sound.resume();
@@ -1708,6 +1735,8 @@ function autopilot() {
   return attract;
 }
 const drogue = new THREE.Vector3();
+/** How much of the jet's bank the view leaves out, 0..1. */
+let unlean = 0;
 const toBandit = new THREE.Vector3();
 const velocity = new THREE.Vector3();
 let last = performance.now();
@@ -1742,12 +1771,13 @@ function step(now: number) {
     if (panel) sound.update(true);
     return;
   }
+  syncMouse();
   time += dt;
   // The rear view draws the world a second time for a few seconds: that's not
   // a reason to lower the picture for the rest of the session.
   if (mirrorOpen <= 0) watchFrameRate(realDt);
 
-  input.update(dt);
+  input.update(dt, state !== 'flight' || idle() ? 'off' : phase === 'leg' || phase === 'boss' ? 'aim' : 'stick', player);
   const wantMissile = input.takeMissile();
   const wantFlare = input.takeFlare();
 
@@ -1950,6 +1980,10 @@ function step(now: number) {
   // Camera = cockpit.
   camera.position.copy(player.pos);
   camera.quaternion.copy(player.quat);
+  // With the mouse, the horizon stays flatter: right on the desk is right on the screen.
+  unlean += ((state === 'flight' && input.aiming ? 0.6 : 0) - unlean) * Math.min(1, dt * 5);
+  const viewRoll = player.roll * (1 - unlean);
+  if (unlean > 0.001) camera.rotateZ(-player.roll * unlean);
   showJet.visible = menu;
   if (menu) {
     // Outside view: drift slowly around the jet, always above the ground.
@@ -2002,7 +2036,7 @@ function step(now: number) {
     camera.rotateX((Math.random() - 0.5) * 0.01 * buzz);
     camera.rotateY((Math.random() - 0.5) * 0.01 * buzz);
   }
-  world.update(time, camera, menu ? 0 : -player.roll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
+  world.update(time, camera, menu ? 0 : -viewRoll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
 
   if (!document.hidden) {
     renderer.render(scene, camera);
@@ -2046,6 +2080,8 @@ function step(now: number) {
       rush: calmMotion ? 0 : rush,
       glare: calmMotion ? 0 : glare,
       popups,
+      roll: viewRoll,
+      aim: input.aiming ? input.mouse.dir : null,
       mates: wingmen.list.filter((t) => t.visible),
     });
     hud.drawMirror(mirrorOpen);

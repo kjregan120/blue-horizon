@@ -6,18 +6,20 @@ A mobile-first carrier-jet combat game for the browser, built with Three.js. Fly
 
 ## Controls
 
-| | Phone (landscape) | Keyboard |
-|---|---|---|
-| Pitch / bank | Left thumb: floating joystick | W / S, A / D (or arrows) |
-| Guns | Right thumb: **GUN** (hold) | Space |
-| Missile | **MSL** (tap; glows when locked) | F |
-| Flares | **FLARE** (tap) | R |
-| Check six (look behind) | **SIX** (tap on, tap off) | hold C |
-| Boost | **BOOST** (hold) | Shift |
-| Pause | **II** (top right) | Esc / P |
-| Sound on / off | Button on the title and pause screens | M |
+| | Phone (landscape) | Keyboard | Mouse |
+|---|---|---|---|
+| Pitch / bank | Left thumb: floating joystick | W / S, A / D (or arrows) | Move the circle; the jet follows it |
+| Guns | Right thumb: **GUN** (hold) | Space | Left button (hold) |
+| Missile | **MSL** (tap; glows when locked) | F | Right button |
+| Flares | **FLARE** (tap) | R | Press the wheel |
+| Check six (look behind) | **SIX** (tap on, tap off) | hold C | |
+| Boost | **BOOST** (hold) | Shift | |
+| Pause | **II** (top right) | Esc / P | |
+| Sound on / off | Button on the title and pause screens | M | |
 
-**Settings** (title and pause screens): music and effects volume, joystick or tilt steering on phones, whether stick-up climbs or dives, and picture quality. Auto quality lowers itself on slow devices. With tilt, tap the left side of the screen to make the way you're holding the phone level flight.
+The mouse and the keyboard work together: steering keys take over while you hold them. The game captures the mouse while you fly; **Esc** gives it back and opens the menu.
+
+**Settings** (title and pause screens): music and effects volume, joystick or tilt steering on phones, whether stick-up climbs or dives, mouse flying (on or off, direction, speed), and picture quality. Auto quality lowers itself on slow devices. With tilt, tap the left side of the screen to make the way you're holding the phone level flight.
 
 Tilt needs the motion sensor. A site that embeds the game in an `<iframe>` has to allow it with `allow="accelerometer; gyroscope"`; without it the game stays on the joystick.
 

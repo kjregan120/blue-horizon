@@ -1,3 +1,5 @@
+import { MouseAim, type MouseUse } from './aim';
+import type { Player } from './player';
 import { settings } from './settings';
 
 const TILT_BANK = 28; // degrees of phone tilt for full stick
@@ -8,6 +10,7 @@ const DEG = 180 / Math.PI;
  * Unified input. `x` = bank (-1 left .. 1 right), `y` = pitch (-1 nose down .. 1 nose up).
  * Phones: floating joystick on the left half, GUN / BOOST buttons on the right.
  * Or tilt: turn the phone like a wheel to bank, lean its top toward you to climb.
+ * Mouse: the jet follows an aim circle (aim.ts); left guns, right missile, wheel press flare.
  * Keyboard: W/S pitch, A/D bank (arrows too), Space guns, F missile, R flare, Shift boost, hold C to check six.
  */
 export class Input {
@@ -15,6 +18,9 @@ export class Input {
   y = 0;
   fire = false;
   boost = false;
+  /** Tightens a turn without climbing; only the mouse uses it. */
+  pull = 0;
+  readonly mouse = new MouseAim(document.getElementById('game')!, document.getElementById('mouse-hint')!);
   /** Tilt steering was set level again by a tap on the left side. */
   onRecenter: (() => void) | null = null;
   /** One-shot presses, cleared by `take*()`. */
@@ -67,6 +73,9 @@ export class Input {
     this.zone.addEventListener('pointermove', (e) => this.stickMove(e));
     this.zone.addEventListener('pointerup', (e) => this.stickUp(e));
     this.zone.addEventListener('pointercancel', (e) => this.stickUp(e));
+
+    this.mouse.onMissile = () => (this.missileQueued = true);
+    this.mouse.onFlare = () => (this.flareQueued = true);
 
     this.holdButton('btn-fire', (v) => (this.fireTouch = v));
     this.holdButton('btn-boost', (v) => (this.boostTouch = v));
@@ -217,7 +226,13 @@ export class Input {
     return v;
   }
 
-  update(dt: number) {
+  /** The mouse is steering toward its circle right now. */
+  get aiming() {
+    return this.mouse.held && this.pointing;
+  }
+  private pointing = false;
+
+  update(dt: number, use: MouseUse, player: Player) {
     const k = this.keys;
     const tx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
     const ty = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
@@ -226,8 +241,17 @@ export class Input {
     this.kx += (tx - this.kx) * ramp;
     this.ky += (ty - this.ky) * ramp;
 
+    // Keys take over from the mouse for as long as they're held.
+    const byMouse = this.mouse.held && use !== 'off' && !tx && !ty && this.stickId === null;
+    this.mouse.update(dt, byMouse ? use : 'off', player);
+    this.pointing = byMouse && use === 'aim';
+    this.pull = byMouse ? this.mouse.pull : 0;
+
     const up = settings.stickUp === 'dive' ? -1 : 1;
-    if (this.tilting && !tx && !ty) {
+    if (byMouse) {
+      this.x = this.mouse.x;
+      this.y = this.mouse.y;
+    } else if (this.tilting && !tx && !ty) {
       this.level ??= this.tiltLean;
       // Leaning the top of the phone toward you looks up, like moving a window.
       const lean = ((this.level - this.tiltLean + 540) % 360) - 180;
@@ -241,7 +265,7 @@ export class Input {
       this.x = shape(touching ? this.sx : this.kx);
       this.y = shape(touching ? this.sy : this.ky) * up;
     }
-    this.fire = this.fireTouch || k.has('Space') || k.has('KeyJ');
+    this.fire = this.fireTouch || this.mouse.fire || k.has('Space') || k.has('KeyJ');
     this.boost = this.boostTouch || k.has('ShiftLeft') || k.has('ShiftRight') || k.has('KeyK');
   }
 }

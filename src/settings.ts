@@ -10,6 +10,10 @@ export interface Settings {
   steer: 'stick' | 'tilt';
   /** What pushing the stick (or W) up does to the nose. */
   stickUp: 'climb' | 'dive';
+  /** Computers: fly and shoot with the mouse, how fast it moves (1..10), and what moving it up does. */
+  mouse: 'fly' | 'off';
+  mouseUp: 'climb' | 'dive';
+  mouseSpeed: number;
   picture: 'auto' | 'high' | 'medium' | 'low';
   /** Picked on the mission screen, remembered for next time. */
   difficulty: DifficultyName;
@@ -19,13 +23,15 @@ const KEY = 'blue-horizon-settings';
 const CHOICES = {
   steer: ['stick', 'tilt'],
   stickUp: ['climb', 'dive'],
+  mouse: ['fly', 'off'],
+  mouseUp: ['climb', 'dive'],
   picture: ['auto', 'high', 'medium', 'low'],
   difficulty: ['easy', 'normal', 'hard'],
 } as const;
 
 /** Saved values are checked one by one: a bad or old entry falls back to its default. */
 function load(): Settings {
-  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', picture: 'auto', difficulty: 'normal' };
+  const s: Settings = { music: 8, effects: 8, muted: false, steer: 'stick', stickUp: 'climb', mouse: 'fly', mouseUp: 'climb', mouseSpeed: 5, picture: 'auto', difficulty: 'normal' };
   let saved: Record<string, unknown> | null = null;
   try {
     saved = JSON.parse(store.get(KEY) ?? 'null');
@@ -43,6 +49,8 @@ function load(): Settings {
     const v = saved[k];
     if (typeof v === 'number' && v >= 0 && v <= 10) s[k] = Math.round(v);
   }
+  const speed = saved.mouseSpeed;
+  if (typeof speed === 'number' && speed >= 1 && speed <= 10) s.mouseSpeed = Math.round(speed);
   if (typeof saved.muted === 'boolean') s.muted = saved.muted;
   for (const k of Object.keys(CHOICES) as (keyof typeof CHOICES)[]) {
     if ((CHOICES[k] as readonly unknown[]).includes(saved[k])) (s as unknown as Record<string, unknown>)[k] = saved[k];

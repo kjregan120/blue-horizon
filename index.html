@@ -25,12 +25,15 @@
     <button id="btn-pause" aria-label="Pause">II</button>
   </div>
 
+  <p id="mouse-hint" hidden></p>
+
   <div id="title" class="overlay">
     <h1>BLUE HORIZON</h1>
     <div class="horizon"></div>
     <p class="tag">Carrier jet combat</p>
     <p class="start">TAP TO FLY</p>
     <p class="help desktop">W / S pitch &nbsp;·&nbsp; A / D bank &nbsp;·&nbsp; Space guns &nbsp;·&nbsp; F missile &nbsp;·&nbsp; R flare &nbsp;·&nbsp; C check six &nbsp;·&nbsp; Shift boost &nbsp;·&nbsp; M sound</p>
+    <p class="help desktop" id="mouse-help">Mouse: point to fly &nbsp;·&nbsp; Left button guns &nbsp;·&nbsp; Right button missile &nbsp;·&nbsp; Press the wheel for a flare</p>
     <p class="help mobile">Left thumb: fly &nbsp;·&nbsp; Right thumb: guns, missiles, flares &amp; boost</p>
     <p class="tag" id="best"></p>
     <div class="pills">
@@ -157,6 +160,24 @@
         <button data-value="dive">DIVES</button>
       </div>
     </div>
+    <div class="set mouse-set" hidden>
+      <span>Mouse</span>
+      <div class="seg" role="group" aria-label="Mouse" data-set="mouse">
+        <button data-value="fly">FLY AND SHOOT</button>
+        <button data-value="off">OFF</button>
+      </div>
+    </div>
+    <div class="set mouse-set" hidden>
+      <span>Mouse up</span>
+      <div class="seg" role="group" aria-label="Mouse up" data-set="mouseUp">
+        <button data-value="climb">CLIMBS</button>
+        <button data-value="dive">DIVES</button>
+      </div>
+    </div>
+    <label class="set mouse-set" hidden>
+      <span>Mouse speed</span>
+      <input type="range" min="1" max="10" step="1" id="mouse-speed" />
+    </label>
     <div class="set">
       <span>Picture</span>
       <div class="seg" role="group" aria-label="Picture" data-set="picture">
