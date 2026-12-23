@@ -9,6 +9,21 @@
   <meta name="description" content="Carrier jet combat in your browser: dogfights, mid-air refueling and deck landings across four missions." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1d33'/%3E%3Cpath d='M2 22h28' stroke='%23ffd9a0' stroke-width='2'/%3E%3Cpath d='M16 4l3 10 9 6-9-1-3 5-3-5-9 1 9-6z' fill='%238fd0ff'/%3E%3C/svg%3E" />
   <title>Blue Horizon</title>
+  <!-- Google tag (gtag.js): the same property as zerosparse.com. Loads only on
+       zerosparse.com (not the local dev server), and not when the browser
+       sends Global Privacy Control. -->
+  <script>
+    if (/(^|\.)zerosparse\.com$/.test(location.hostname) && !navigator.globalPrivacyControl) {
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){ dataLayer.push(arguments); }
+      var gaScript = document.createElement('script');
+      gaScript.async = true;
+      gaScript.src = 'https://www.googletagmanager.com/gtag/js?id=G-NJRPMQ0YSF';
+      document.head.appendChild(gaScript);
+      gtag('js', new Date());
+      gtag('config', 'G-NJRPMQ0YSF');
+    }
+  </script>
 </head>
 <body>
   <canvas id="game"></canvas>
