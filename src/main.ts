@@ -85,6 +85,7 @@ const boss = new Boss(scene, fx);
 const refuel = new Refuel(scene);
 const approach = new Approach(scene);
 const terrain = new Terrain(scene);
+world.coast = terrain.shore;
 /** The one to guard in the holiday mission. */
 const santa = new Santa(scene, terrain);
 missiles.ward = guns.ward = santa;
@@ -199,6 +200,10 @@ let slowFrames = 0;
 function setQuality(q: number) {
   quality = q;
   terrain.radius = [7400, 7400, 5600, 4200][q];
+  terrain.fine = q < 2;
+  // Phones leave out the close-up detail unless the player asks for High.
+  const most = settings.picture === 'auto' && matchMedia('(pointer: coarse)').matches ? 1 : 2;
+  terrain.detail = world.detail = Math.min(most, [2, 2, 1, 0][q]);
   world.limitView([7000, 7000, 5200, 3800][q]);
   resize();
 }

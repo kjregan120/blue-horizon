@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 
+import { haze, SKY_GLSL } from './haze';
 import { MOODS, type Mood, type MoodName } from './moods';
+import { rippleTexture } from './textures';
 import { Snow, Storm } from './weather';
 
 const tinted = ([c, k]: [string, number]) => new THREE.Color(c).multiplyScalar(k);
@@ -33,10 +35,6 @@ export class World {
       depthWrite: false,
       fog: false,
       uniforms: {
-        uHorizon: { value: new THREE.Color() },
-        uZenith: { value: new THREE.Color() },
-        uSun: { value: new THREE.Vector3() },
-        uGlow: { value: new THREE.Color() },
         uDisc: { value: new THREE.Color() },
         uDiscEdge: { value: 0.9993 },
         uStars: { value: 0 },
@@ -50,8 +48,8 @@ export class World {
           gl_Position = p.xyww;
         }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 uHorizon; uniform vec3 uZenith; uniform vec3 uSun; uniform vec3 uGlow; uniform vec3 uDisc;
-        uniform float uDiscEdge; uniform float uStars; uniform float uFlash;
+        ${SKY_GLSL}
+        uniform vec3 uDisc; uniform float uDiscEdge; uniform float uStars; uniform float uFlash;
         varying vec3 vDir;
         float stars(vec3 d) {
           vec3 p = d * 90.0;
@@ -63,14 +61,14 @@ export class World {
         void main() {
           vec3 d = normalize(vDir);
           float h = clamp(d.y, 0.0, 1.0);
-          vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
-          float s = max(dot(d, uSun), 0.0);
-          col += uGlow * pow(s, 12.0);
+          float s = max(dot(d, uHzSun), 0.0);
+          vec3 col = skyTone(d);
           if (uStars > 0.0) col += vec3(0.85, 0.92, 1.0) * stars(d) * uStars * smoothstep(0.04, 0.35, h);
           col += uDisc * smoothstep(uDiscEdge, uDiscEdge + 0.0004, s);
           col += vec3(0.55, 0.62, 0.75) * uFlash;
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
+          gl_FragColor.rgb = film(gl_FragColor.rgb);
         }`,
     });
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(10000, 32, 16), this.skyMat);
@@ -81,17 +79,19 @@ export class World {
     // ---- ocean: one big quad, waves done per pixel ----
     this.oceanMat = new THREE.ShaderMaterial({
       fog: true,
-      uniforms: THREE.UniformsUtils.merge([
-        THREE.UniformsLib.fog,
-        {
-          uTime: { value: 0 },
-          uCam: { value: new THREE.Vector3() },
-          uSun: { value: new THREE.Vector3() },
-          uGlitter: { value: new THREE.Color() },
-          uDeep: { value: new THREE.Color() },
-          uSky: { value: new THREE.Color() },
-        },
-      ]),
+      uniforms: {
+        ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+        uTime: { value: 0 },
+        uSun: { value: new THREE.Vector3() },
+        uGlitter: { value: new THREE.Color() },
+        uDeep: { value: new THREE.Color() },
+        uShallow: { value: new THREE.Color() },
+        uFoam: { value: new THREE.Color() },
+        uChop: { value: 1 },
+        uDetail: { value: 2 },
+        uRipples: { value: rippleTexture() },
+        uChart: { value: null },
+      },
       vertexShader: /* glsl */ `
         #include <fog_pars_vertex>
         varying vec3 vWorld;
@@ -104,29 +104,55 @@ export class World {
         }`,
       fragmentShader: /* glsl */ `
         #include <fog_pars_fragment>
-        uniform float uTime; uniform vec3 uCam; uniform vec3 uSun; uniform vec3 uDeep; uniform vec3 uSky; uniform vec3 uGlitter;
+        uniform float uTime; uniform float uChop; uniform float uDetail;
+        uniform vec3 uSun; uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uFoam; uniform vec3 uGlitter;
+        uniform sampler2D uRipples; uniform sampler2D uChart;
         varying vec3 vWorld;
-        vec2 wave(vec2 p, vec2 d, float f, float s, float a) {
-          return d * cos(dot(p, d) * f + uTime * s) * a * f;
+        // Ripples 'size' metres across the tile, turned by 'a' and drifting with the wind.
+        vec2 ripple(vec2 p, float size, float a, float speed) {
+          float c = cos(a), s = sin(a);
+          vec2 q = vec2(c * p.x - s * p.y, s * p.x + c * p.y) / size;
+          vec2 g = texture2D(uRipples, q + vec2(uTime * speed / size, 0.0)).xy * 2.0 - 1.0;
+          return vec2(c * g.x + s * g.y, c * g.y - s * g.x);
         }
         void main() {
           vec2 p = vWorld.xz;
-          float dist = length(uCam - vWorld);
-          float near = 1.0 - smoothstep(150.0, 1800.0, dist);
-          float mid = 1.0 - smoothstep(600.0, 5000.0, dist);
-          vec2 g = vec2(0.0);
-          g += wave(p, normalize(vec2(1.0, 0.3)), 0.012, 0.8, 2.2) * (0.4 + 0.6 * mid);
-          g += wave(p, normalize(vec2(-0.4, 1.0)), 0.021, 1.1, 1.4) * mid;
-          g += wave(p, normalize(vec2(0.7, -0.8)), 0.05, 1.9, 0.6) * mid;
-          g += wave(p, normalize(vec2(-0.9, -0.2)), 0.11, 2.7, 0.3) * near;
-          g += wave(p, normalize(vec2(0.2, 0.9)), 0.27, 3.6, 0.14) * near;
+          vec3 toCam = cameraPosition - vWorld;
+          float dist = length(toCam);
+          vec3 v = toCam / dist;
+          vec4 weather = texture2D(uRipples, p / 2900.0 + uTime * 0.0012);
+          float gust = 0.55 + 0.9 * smoothstep(0.3, 0.75, weather.a);
+          vec2 g = ripple(p, 830.0, 0.4, 9.0) * 0.05 + ripple(p, 236.0, 2.3, 6.0) * 0.10;
+          if (uDetail > 0.5) g += ripple(p, 71.0, 1.1, 4.0) * 0.12;
+          if (uDetail > 1.5) g += ripple(p, 19.0, 3.9, 2.4) * 0.11 * (1.0 - smoothstep(300.0, 1500.0, dist));
+          g *= gust * uChop;
           vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
-          vec3 v = normalize(uCam - vWorld);
-          float fres = pow(1.0 - max(dot(n, v), 0.0), 5.0);
-          vec3 col = mix(uDeep, uSky, 0.08 + 0.85 * fres);
+
+          // Far off, waves hide their own backs: the sea never turns into a mirror.
+          float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+          fres *= mix(1.0, 0.72, smoothstep(300.0, 4000.0, dist));
           vec3 r = reflect(-v, n);
-          float spec = pow(max(dot(r, uSun), 0.0), 220.0);
-          col += uGlitter * spec;
+          vec3 sky = skyTone(normalize(vec3(r.x, abs(r.y) + 0.03, r.z)));
+
+          float bed = texture2D(uChart, (p / 32.0 + 0.5) / 512.0).r * 63.75 - 40.0;
+          float shelf = smoothstep(-32.0, -5.0, bed + (weather.a - 0.5) * 9.0);
+          vec3 body = mix(uDeep, uShallow, shelf * 0.85) * (0.85 + 0.3 * weather.a);
+          vec3 col = mix(body, sky, fres);
+
+          // Sun on the water: tight sparkles up close, a broad path far away.
+          float rough = mix(0.075, 0.19, smoothstep(100.0, 5000.0, dist)) * (0.7 + 0.3 * uChop);
+          float a2 = rough * rough;
+          float nh = max(dot(n, normalize(uSun + v)), 0.0);
+          float lobe = nh * nh * (a2 - 1.0) + 1.0;
+          col += uGlitter * min(a2 / (lobe * lobe) * 0.024, 3.0);
+
+          // Surf along the shore, white horses when it blows.
+          // Two sizes of froth at odd angles, so no pattern shows from the air.
+          float froth = texture2D(uRipples, p / 47.0 + vec2(uTime * 0.02, uTime * 0.013)).a * 0.5
+            + texture2D(uRipples, vec2(p.x * 0.83 + p.y * 0.56, p.y * 0.83 - p.x * 0.56) / 173.0 - uTime * 0.006).a * 0.5;
+          float surf = smoothstep(-7.0, -1.5, bed + 1.6 * sin(uTime * 0.8 + weather.a * 30.0)) * (1.0 - smoothstep(4.0, 12.0, bed)) * smoothstep(0.42, 0.56, froth);
+          float crests = smoothstep(1.3, 2.5, uChop * gust) * smoothstep(0.59, 0.74, froth) * (1.0 - smoothstep(700.0, 2600.0, dist)) * 0.6;
+          col = mix(col, uFoam, max(surf * 0.8, crests));
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
           #include <fog_fragment>
@@ -214,24 +240,37 @@ export class World {
     this.sun.intensity = m.sunPower;
     this.sun.position.copy(sunDir);
     this.fog.color.copy(horizon);
+    haze.uHzHorizon.value.copy(horizon);
+    haze.uHzZenith.value.set(m.zenith);
+    haze.uHzSun.value.copy(sunDir);
+    haze.uHzGlow.value.copy(tinted(m.glow));
+    haze.uHzMist.value = m.mist;
     const s = this.skyMat.uniforms;
-    s.uHorizon.value.copy(horizon);
-    s.uZenith.value.set(m.zenith);
-    s.uSun.value.copy(sunDir);
-    s.uGlow.value.copy(tinted(m.glow));
     s.uDisc.value.copy(tinted(m.disc));
     s.uDiscEdge.value = m.discEdge;
     s.uStars.value = m.stars;
     const o = this.oceanMat.uniforms;
     o.uSun.value.copy(sunDir);
     o.uDeep.value.set(m.deep);
-    o.uSky.value.copy(horizon);
+    o.uShallow.value.set(m.shallow);
+    o.uChop.value = m.chop;
+    o.uFoam.value.set(m.skyLight).multiplyScalar(m.fill * 0.3).add(tinted([m.sun, m.sunPower * 0.16]));
     o.uGlitter.value.copy(tinted(m.glitter));
     this.cloudMat.uniforms.uLit.value.set(m.cloudLit);
     this.cloudMat.uniforms.uShade.value.set(m.cloudShade);
     this.storm.set(m.storm);
     this.snow.set(!!m.snow);
     this.limitView(this.viewLimit);
+  }
+
+  /** The terrain's chart of the coast, for shallows and surf. */
+  set coast(chart: THREE.Texture) {
+    this.oceanMat.uniforms.uChart.value = chart;
+  }
+
+  /** How fine the ripples get: 2 all of them, 0 only the broad ones. */
+  set detail(d: number) {
+    this.oceanMat.uniforms.uDetail.value = d;
   }
 
   /** Slow devices draw less terrain: bring the haze in to match. */
@@ -249,7 +288,6 @@ export class World {
     this.sky.position.copy(camera.position);
     this.ocean.position.set(Math.round(camera.position.x / 100) * 100, 0, Math.round(camera.position.z / 100) * 100);
     this.oceanMat.uniforms.uTime.value = time;
-    this.oceanMat.uniforms.uCam.value.copy(camera.position);
     this.cloudMat.uniforms.uCam.value.copy(camera.position);
     this.cloudMat.uniforms.uRoll.value = roll;
   }
