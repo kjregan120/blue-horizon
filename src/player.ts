@@ -13,6 +13,7 @@ const ROLL_SLIDE = 38; // metres a second sideways, at its fastest
 const LOOP_RATE = 1.8; // radians/s round a loop...
 const LOOP_RADIUS = 140; // ...unless that makes it wider than this
 const REST = 2; // seconds between moves
+const PULL_OVER = 1.6; // seconds of holding the nose up before it goes on into a loop
 
 export type Trick = 'left' | 'right' | 'loop';
 /** Why a move didn't start. */
@@ -51,6 +52,7 @@ export class Player {
   spin = 0;
   private moveT = 0;
   private from = 0; // pitch (loop) as the move began
+  private pulled = 0; // seconds the stick has been held right back
   private rest = 0;
   private righting = 0; // spin left to take out after a broken-off loop
   /** Automatic pull-up near the ground, radians/s (0 = none). */
@@ -73,7 +75,7 @@ export class Player {
   /** Drop any move at once: a new life or a new scene. */
   steady() {
     this.move = null;
-    this.spin = this.moveT = this.rest = this.righting = 0;
+    this.spin = this.moveT = this.rest = this.righting = this.pulled = 0;
   }
 
   /** Upside down, part way round a loop. */
@@ -83,7 +85,14 @@ export class Player {
 
   /** Pitch and spin for a view that mustn't tumble: only a hint of the move. */
   get calmPitch() {
-    return this.move === 'loop' ? this.from + 0.3 * (Math.sin(this.pitch) - Math.sin(this.from)) : this.pitch;
+    if (this.move !== 'loop') return this.pitch;
+    const left = 1 - (this.pitch - this.from) / (Math.PI * 2 - this.from);
+    return this.from * left + 0.3 * (Math.sin(this.pitch) - Math.sin(this.from) * left);
+  }
+
+  /** The nose has been held up long enough, wings near level, to carry on over the top. */
+  get pullingOver() {
+    return !this.move && this.pulled >= PULL_OVER && this.pitch > 1.1 && Math.abs(this.roll) < 0.4;
   }
 
   /** Begin a barrel roll or a loop. Returns why not, if it can't. */
@@ -91,9 +100,14 @@ export class Player {
     if (this.move || this.rest > 0 || this.righting) return 'busy';
     const over = (d: number) => this.pos.y - this.ground(this.pos.x - Math.sin(this.heading) * d, this.pos.z - Math.cos(this.heading) * d);
     if (t === 'loop') {
-      // Room at the bottom, where it comes out a little further on, and at the top.
-      if (Math.min(over(0), over(150), over(300), over(450)) < 90) return 'low';
-      if (this.pos.y + (2 * this.speed) / this.loopRate > CEILING + 100) return 'high';
+      // Room at the bottom, where it comes out level a little further on, and at the top.
+      const radius = this.speed / this.loopRate;
+      const dip = radius * (1 - Math.cos(this.pitch));
+      const no = Math.min(over(0), over(150), over(300), over(450)) < dip + 70 ? 'low' : this.pos.y + radius * (1 + Math.cos(this.pitch)) > CEILING + 100 ? 'high' : null;
+      if (no) {
+        this.pulled = -Infinity; // don't ask again until the stick is let go
+        return no;
+      }
     } else if (over(0) < 30) return 'low';
     this.move = t;
     this.moveT = 0;
@@ -126,12 +140,12 @@ export class Player {
     this.pitch += rate * dt;
     this.roll *= Math.exp(-dt * 7);
     // Slower over the top, and it costs some speed.
-    const round = this.pitch - this.from;
-    this.speed += (CRUISE * (0.86 - 0.16 * Math.sin(Math.min(Math.PI, round / 2))) - this.speed) * Math.min(1, dt * 0.9);
+    this.speed += (CRUISE * (0.86 - 0.16 * Math.sin(Math.min(Math.PI, this.pitch / 2))) - this.speed) * Math.min(1, dt * 0.9);
     this.boosting = this.lowAlt = false;
     this.pulling = this.breaking = true;
-    if (round >= Math.PI * 2) {
-      this.pitch = this.from;
+    if (this.pitch >= Math.PI * 2) {
+      this.pitch -= Math.PI * 2; // out level, whatever climb it began from
+      this.pulled = 0;
       this.move = null;
       this.rest = REST;
     }
@@ -155,7 +169,10 @@ export class Player {
     }
   }
 
-  update(dt: number, input: Pick<Input, 'x' | 'y' | 'boost'> & { pull?: number }) {
+  update(dt: number, input: Pick<Input, 'x' | 'y' | 'boost'> & { pull?: number; aiming?: boolean }) {
+    // (The mouse points where to go, so it never means a loop.)
+    if (input.y > 0.8 && !input.aiming) this.pulled += dt;
+    else this.pulled = 0;
     this.rest = Math.max(0, this.rest - dt);
     if (this.righting) this.spin = this.righting = Math.max(0, this.righting - dt * 5);
     if (this.move === 'loop') return this.flyLoop(dt);

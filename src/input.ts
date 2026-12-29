@@ -1,6 +1,6 @@
 import { preventZoom } from './zoom';
 import { MouseAim, type MouseUse } from './aim';
-import type { Player, Trick } from './player';
+import type { Player } from './player';
 import { settings } from './settings';
 
 const TILT_BANK = 28; // degrees of phone tilt for full stick
@@ -9,6 +9,8 @@ const DEG = 180 / Math.PI;
 /** A double tap: the first no longer than this, the second begun this soon after it (ms). */
 const TAP = 180;
 const TWICE = 270;
+/** Which way a steering key or a flick goes; only left and right ask for a move. */
+type Way = 'left' | 'right' | 'other';
 
 /**
  * Unified input. `x` = bank (-1 left .. 1 right), `y` = pitch (-1 nose down .. 1 nose up).
@@ -33,10 +35,10 @@ export class Input {
   private missileQueued = false;
   private flareQueued = false;
 
-  private trickQueued: Trick | null = null;
+  private trickQueued: 'left' | 'right' | null = null;
   /** The last quick tap or flick: which way, when it began and when it was let go. */
   private tap = { way: '', at: 0, up: 0 };
-  private flick: Trick | 'down' | '' = '';
+  private flick: Way | '' = '';
 
   private keys = new Set<string>();
   private kx = 0;
@@ -232,21 +234,18 @@ export class Input {
     el.addEventListener('lostpointercapture', off);
   }
 
-  /** Which move a steering key asks for. The loop's is whichever pulls the nose up. */
-  private wayOf(code: string): Trick | 'down' | '' {
+  private wayOf(code: string): Way | '' {
     if (code === 'KeyA' || code === 'ArrowLeft') return 'left';
     if (code === 'KeyD' || code === 'ArrowRight') return 'right';
-    const up = code === 'KeyW' || code === 'ArrowUp';
-    if (!up && code !== 'KeyS' && code !== 'ArrowDown') return '';
-    return up === (settings.stickUp !== 'dive') ? 'loop' : 'down';
+    return ['KeyW', 'KeyS', 'ArrowUp', 'ArrowDown'].includes(code) ? 'other' : '';
   }
 
-  /** Two quick taps the same way, with nothing else between, ask for a move. */
-  private tapDown(way: Trick | 'down' | '') {
+  /** Two quick taps the same way, with nothing else between, ask for a roll. */
+  private tapDown(way: Way | '') {
     if (!way) return;
     const now = performance.now();
     const t = this.tap;
-    if (t.way === way && t.up && t.up - t.at < TAP && now - t.at < TWICE && way !== 'down') {
+    if (t.way === way && t.up && t.up - t.at < TAP && now - t.at < TWICE && way !== 'other') {
       this.trickQueued = way;
       this.tap = { way: '', at: 0, up: 0 };
     } else this.tap = { way, at: now, up: 0 };
@@ -258,10 +257,8 @@ export class Input {
 
   /** The thumb stick flicked to its edge and let back counts as a tap. */
   private readFlick() {
-    const y = this.sy * (settings.stickUp === 'dive' ? -1 : 1);
-    const across = Math.abs(this.sx) > Math.abs(y);
-    const far = Math.max(Math.abs(this.sx), Math.abs(y));
-    const way: Trick | 'down' = across ? (this.sx > 0 ? 'right' : 'left') : y > 0 ? 'loop' : 'down';
+    const far = Math.max(Math.abs(this.sx), Math.abs(this.sy));
+    const way: Way = Math.abs(this.sx) <= Math.abs(this.sy) ? 'other' : this.sx > 0 ? 'right' : 'left';
     if (this.flick) {
       if (far < 0.45 || way !== this.flick) {
         this.tapUp(this.flick);
@@ -270,7 +267,7 @@ export class Input {
     } else if (far > 0.8) this.tapDown((this.flick = way));
   }
 
-  /** A barrel roll or loop asked for since last time. */
+  /** A barrel roll asked for since last time. */
   takeTrick() {
     const v = this.trickQueued;
     this.trickQueued = null;

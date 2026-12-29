@@ -2128,12 +2128,13 @@ function step(now: number) {
         player.update(dt, autopilot());
         me.shield = 1;
       } else {
-        if (wantTrick && combat) {
-          const no = player.trick(wantTrick);
+        const trick = wantTrick ?? (player.pullingOver ? 'loop' : null);
+        if (trick && combat) {
+          const no = player.trick(trick);
           if (!no) {
-            sound.flyby(wantTrick === 'left' ? -0.6 : wantTrick === 'right' ? 0.6 : 0);
+            sound.flyby(trick === 'left' ? -0.6 : trick === 'right' ? 0.6 : 0);
             buzzPhone(20);
-          } else if (no !== 'busy') flash(no === 'low' ? (wantTrick === 'loop' ? 'TOO LOW TO LOOP' : 'TOO LOW TO ROLL') : 'TOO HIGH TO LOOP', 1.2);
+          } else if (no !== 'busy') flash(no === 'low' ? (trick === 'loop' ? 'TOO LOW TO LOOP' : 'TOO LOW TO ROLL') : 'TOO HIGH TO LOOP', 1.2);
         }
         player.update(dt, input);
       }
