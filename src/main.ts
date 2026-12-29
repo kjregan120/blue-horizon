@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { Input } from './input';
+import { HeroJet } from './jet';
 import { Trees } from './trees';
 import { World } from './world';
 import { Player, makeJetGeometry, type Jet } from './player';
@@ -104,7 +105,9 @@ player.ground = enemies.ground = missiles.ground = guns.ground = groundAt;
 const HOME_CLEARING = 2600;
 
 /** The jet you see from outside, behind the menus. */
-const showJet = new THREE.Mesh(
+const plainJet = new URLSearchParams(location.search).get('jet') === 'old';
+const hero = plainJet ? null : new HeroJet('#2f7fd0', matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
+const showJet: THREE.Object3D = hero ?? new THREE.Mesh(
   makeJetGeometry('#2f7fd0'),
   new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.35, flatShading: true }),
 );
@@ -2399,6 +2402,7 @@ function step(now: number) {
     camera.rotateX(Math.sin(time * 71) * 0.004 * brush);
     camera.rotateZ(Math.sin(time * 53) * 0.006 * brush);
   }
+  hero?.over(world.mood.deep);
   world.update(time, camera, menu ? 0 : -viewRoll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
 
   // Lay the sights where the rounds will be at the target's distance.
@@ -2538,7 +2542,7 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, trees, sound, camera, renderer, world,
+    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, trees, showJet, chase, sound, camera, renderer, world,
     settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (me.armor = a),
     setFuel: (f: number) => (me.fuel = f),
