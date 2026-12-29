@@ -26,6 +26,10 @@ export interface Mood {
   cloudShade: string;
   /** High thin cloud, 0..1. */
   wisps: number;
+  /** Share of the clouds that are out, 0..1; left out means all. */
+  cover?: number;
+  /** Northern lights: strength, 0 or left out for none. */
+  aurora?: number;
   fogNear: number;
   fogFar: number;
   storm: boolean;
@@ -51,14 +55,14 @@ export const MOODS: Record<MoodName, Mood> = {
     horizon: '#24385c', zenith: '#050a1a', sunDir: [0.38, 0.4, -0.83],
     sun: '#c2d4ff', sunPower: 1.7, skyLight: '#7d9ad6', groundLight: '#1c2840', fill: 1.25,
     deep: '#06101f', shallow: '#123149', chop: 0.9, mist: 0.00010, glow: ['#6f90d8', 0.3], disc: ['#eef3ff', 1.4], glitter: ['#b9ceff', 1.1], discEdge: 0.9991,
-    stars: 1, cloudLit: '#55698f', cloudShade: '#17223a', wisps: 0.35, fogNear: 900, fogFar: 7000, storm: false,
+    stars: 1, cloudLit: '#55698f', cloudShade: '#17223a', wisps: 0.35, aurora: 0.9, cover: 0.45, fogNear: 900, fogFar: 7000, storm: false,
   },
   // A clear, bright winter's night: moonlight on snow.
   silent: {
     horizon: '#31497a', zenith: '#070d24', sunDir: [0.38, 0.4, -0.83],
     sun: '#d4e0ff', sunPower: 2, skyLight: '#93addf', groundLight: '#28365a', fill: 1.5,
     deep: '#081428', shallow: '#1b4060', chop: 0.7, mist: 0.00016, glow: ['#7f9ce0', 0.35], disc: ['#f6f8ff', 1.6], glitter: ['#c4d6ff', 1.2], discEdge: 0.998,
-    stars: 1, cloudLit: '#6d82ad', cloudShade: '#203056', wisps: 0.3, fogNear: 1100, fogFar: 7600, storm: false, snow: true,
+    stars: 1, cloudLit: '#6d82ad', cloudShade: '#203056', wisps: 0.3, aurora: 1.1, cover: 0.5, fogNear: 1100, fogFar: 7600, storm: false, snow: true,
   },
   storm: {
     horizon: '#66737f', zenith: '#2b3540', sunDir: [-0.3, 0.7, -0.64],

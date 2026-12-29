@@ -138,6 +138,8 @@ export class Clouds {
         ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
         uCam: { value: new THREE.Vector3() },
         uRoll: { value: 0 },
+        uCover: { value: 1 },
+        uRing: { value: 1 },
         uSun: { value: new THREE.Vector3(0, 1, 0) },
         uLit: { value: new THREE.Color() },
         uShade: { value: new THREE.Color() },
@@ -148,7 +150,7 @@ export class Clouds {
       vertexShader: /* glsl */ `
         #include <fog_pars_vertex>
         attribute vec4 aPlace; attribute vec4 aKind;
-        uniform vec3 uCam; uniform float uRoll; uniform vec3 uSun;
+        uniform vec3 uCam; uniform float uCover; uniform float uRing; uniform float uRoll; uniform vec3 uSun;
         varying vec2 vUv; varying vec2 vCell; varying vec2 vGrain; varying float vAlpha; varying float vFar; varying vec3 vSun;
         void main() {
           vFar = aKind.z;
@@ -167,6 +169,7 @@ export class Clouds {
           vGrain = uv * vec2(2.0, 1.0) * aPlace.w / 620.0 + aKind.w * 7.0;
           gl_Position = projectionMatrix * mvPosition;
           #include <fog_vertex>
+          if (vFar < 0.5 ? aKind.w > uCover : uRing < 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // a clearer day: not out
         }`,
       fragmentShader: /* glsl */ `
         #include <fog_pars_fragment>
@@ -216,10 +219,16 @@ export class Clouds {
     u.uSun.value.copy(sun);
     u.uLit.value.set(m.cloudLit);
     u.uShade.value.set(m.cloudShade);
+    u.uCover.value = m.cover ?? 1;
   }
 
   set detail(d: number) {
     this.mat.uniforms.uDetail.value = d;
+  }
+
+  /** The far ring. With a short view, hazed-out mountains would cut holes in it. */
+  set horizon(on: boolean) {
+    this.mat.uniforms.uRing.value = on ? 1 : 0;
   }
 
   /** Sculpts part of a shape each frame until all are done, so loading never stalls. */

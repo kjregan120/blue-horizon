@@ -43,6 +43,8 @@ export class World {
         uFlash: { value: 0 },
         uWisps: { value: new THREE.Color() },
         uWispy: { value: 0 },
+        uAurora: { value: 0 },
+        uDetail: { value: 2 },
         uTime: { value: 0 },
         uRipples: { value: ripples },
       },
@@ -57,6 +59,7 @@ export class World {
         ${SKY_GLSL}
         uniform vec3 uDisc; uniform float uDiscEdge; uniform float uStars; uniform float uFlash;
         uniform vec3 uWisps; uniform float uWispy; uniform float uTime; uniform sampler2D uRipples;
+        uniform float uAurora; uniform float uDetail;
         varying vec3 vDir;
         float stars(vec3 d) {
           vec3 p = d * 90.0;
@@ -65,6 +68,32 @@ export class World {
           float spot = 1.0 - smoothstep(0.06, 0.22, length(p - c - 0.5));
           return spot * smoothstep(0.972, 1.0, r);
         }
+        // Northern lights: folded curtains seen from below, summed from their green hems up to violet tips.
+        vec3 aurora(vec3 d) {
+          float patchy = smoothstep(0.3, 0.62, textureLod(uRipples, d.xz / (d.y + 0.3) * 0.07 + uTime * 0.0006, 0.0).a);
+          if (patchy <= 0.0) return vec3(0.0);
+          float count = uDetail > 1.5 ? 14.0 : uDetail > 0.5 ? 11.0 : 7.0;
+          float soft = uDetail > 1.5 ? 9.0 : 5.0; // fewer layers need wider curtains, or they turn grainy
+          float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          vec3 sum = vec3(0.0);
+          for (float i = 0.0; i < count; i += 1.0) {
+            float up = (i + grain) / count;
+            vec2 p = d.xz * (1.0 + up * 0.55) / (d.y + 0.16);
+            vec2 q = vec2(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6);
+            // Long folds across the sky, drifting slowly; fine pleats run along them.
+            float fold = textureLod(uRipples, q * vec2(0.028, 0.05) + vec2(uTime * 0.0011, 0.0), 0.0).a;
+            float edge = abs(fract(q.y * 0.36 + fold * 1.9) - 0.5) * 2.0;
+            if (edge > 0.55) continue; // between curtains: nothing to add
+            float pleat = textureLod(uRipples, vec2(q.x * 0.16 - uTime * 0.004, fold * 0.8), 0.0).a;
+            float ray = textureLod(uRipples, vec2(q.x * 0.55 + uTime * 0.006, fold * 1.3 + 0.4), 0.0).a;
+            float sheet = pow(1.0 - edge, soft) * smoothstep(0.32, 0.7, pleat) * (0.3 + 1.4 * smoothstep(0.3, 0.72, ray));
+            vec3 tint = mix(vec3(0.10, 0.95, 0.48), vec3(0.42, 0.22, 0.95), smoothstep(0.2, 0.9, up));
+            sum += tint * sheet * exp(-up * 2.1) * smoothstep(0.0, 0.08, up);
+          }
+          sum *= patchy * 5.0 / count;
+          sum *= soft / 9.0;
+          return sum / (1.0 + 0.7 * max(sum.g, sum.b));
+        }
         void main() {
           vec3 d = normalize(vDir);
           float h = clamp(d.y, 0.0, 1.0);
@@ -72,6 +101,7 @@ export class World {
           vec3 col = skyTone(d);
           if (uStars > 0.0) col += vec3(0.85, 0.92, 1.0) * stars(d) * uStars * smoothstep(0.04, 0.35, h);
           col += uDisc * smoothstep(uDiscEdge, uDiscEdge + 0.0004, s);
+          if (uAurora > 0.0 && d.y > 0.02) col += aurora(d) * uAurora * smoothstep(0.02, 0.2, d.y) * (1.0 - 0.75 * pow(s, 8.0));
           // High, thin cloud: streaks combed out by the wind, on a layer far above.
           vec2 q = d.xz / (h + 0.14) * 0.16 + uTime * 0.0004;
           float bend = texture2D(uRipples, q * 0.35).a - 0.5;
@@ -100,6 +130,7 @@ export class World {
         uGlitter: { value: new THREE.Color() },
         uDeep: { value: new THREE.Color() },
         uShallow: { value: new THREE.Color() },
+        uAurora: { value: 0 },
         uFoam: { value: new THREE.Color() },
         uChop: { value: 1 },
         uDetail: { value: 2 },
@@ -118,7 +149,7 @@ export class World {
         }`,
       fragmentShader: /* glsl */ `
         #include <fog_pars_fragment>
-        uniform float uTime; uniform float uChop; uniform float uDetail;
+        uniform float uTime; uniform float uChop; uniform float uDetail; uniform float uAurora;
         uniform vec3 uSun; uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uFoam; uniform vec3 uGlitter;
         uniform sampler2D uRipples; uniform sampler2D uChart;
         varying vec3 vWorld;
@@ -147,6 +178,12 @@ export class World {
           fres *= mix(1.0, 0.72, smoothstep(300.0, 4000.0, dist));
           vec3 r = reflect(-v, n);
           vec3 sky = skyTone(normalize(vec3(r.x, abs(r.y) + 0.03, r.z)));
+
+          // The northern lights, smeared down the waves.
+          if (uAurora > 0.0) {
+            vec2 q = r.xz / (abs(r.y) + 0.3) * 0.07;
+            sky += vec3(0.07, 0.5, 0.36) * uAurora * 0.35 * smoothstep(0.48, 0.8, texture2D(uRipples, q + uTime * 0.0006, 3.0).a);
+          }
 
           float bed = texture2D(uChart, (p / 32.0 + 0.5) / 512.0).r * 63.75 - 40.0;
           float shelf = smoothstep(-32.0, -5.0, bed + (weather.a - 0.5) * 9.0);
@@ -203,11 +240,13 @@ export class World {
     s.uStars.value = m.stars;
     s.uWisps.value.set(m.cloudLit);
     s.uWispy.value = m.wisps;
+    s.uAurora.value = m.aurora ?? 0;
     const o = this.oceanMat.uniforms;
     o.uSun.value.copy(sunDir);
     o.uDeep.value.set(m.deep);
     o.uShallow.value.set(m.shallow);
     o.uChop.value = m.chop;
+    o.uAurora.value = m.aurora ?? 0;
     o.uFoam.value.set(m.skyLight).multiplyScalar(m.fill * 0.3).add(tinted([m.sun, m.sunPower * 0.16]));
     o.uGlitter.value.copy(tinted(m.glitter));
     this.clouds.setMood(m, sunDir);
@@ -224,6 +263,7 @@ export class World {
   /** How fine the ripples get: 2 all of them, 0 only the broad ones. */
   set detail(d: number) {
     this.oceanMat.uniforms.uDetail.value = d;
+    this.skyMat.uniforms.uDetail.value = d;
     this.clouds.detail = d;
   }
 
@@ -232,6 +272,7 @@ export class World {
     this.viewLimit = far;
     this.fog.far = Math.min(far, this.mood.fogFar);
     this.fog.near = this.mood.fogNear;
+    this.clouds.horizon = far > 4000;
   }
 
   /** Work for the graphics chip before the first pictures. */
