@@ -449,6 +449,12 @@ export class Sound {
     this.burst(0.05, 3000, 'highpass', 0.12);
   }
 
+  /** Treetops whipping along the belly. */
+  rustle(hard: number) {
+    this.burst(0.22 + 0.2 * hard, 2600, 'bandpass', 0.18 + 0.3 * hard, 0.6);
+    this.burst(0.16, 420, 'lowpass', 0.12 + 0.25 * hard);
+  }
+
   /** A bandit bursting into ribbons: a pop and a run of little bells. */
   sparkle(dist = 0) {
     const near = 1 / (1 + dist / 900);

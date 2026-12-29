@@ -248,6 +248,9 @@ export class Terrain {
   fine = true;
   /** Heights around sea level, for the ocean's shallows and surf. */
   readonly shore = new THREE.DataTexture(new Uint8Array(CHART * CHART), CHART, CHART, THREE.RedFormat);
+  /** Told when the ground changes within `r` of a point; Infinity for a whole new region. */
+  onChange: (x: number, z: number, r: number) => void = () => {};
+  palette: PaletteName = 'green';
   private colors = PALETTES.green;
   private chunks = new Map<string, Chunk>();
   private mat: THREE.MeshStandardMaterial;
@@ -288,7 +291,13 @@ export class Terrain {
     this.look.uDetail.value = d;
   }
 
+  /** The soft patches (in alpha) that say where the woods are painted. */
+  get woodsMap() {
+    return this.look.uRockMap.value;
+  }
+
   private wear(name: PaletteName) {
+    this.palette = name;
     const c = (this.colors = PALETTES[name]);
     const u = this.look;
     u.uShore.value.copy(c.shore);
@@ -316,6 +325,7 @@ export class Terrain {
     this.wear(name);
     for (const c of this.chunks.values()) this.drop(c);
     this.chunks.clear();
+    this.onChange(0, 0, Infinity);
   }
 
   /** Level the ground around a point, for a base to stand on. */
@@ -335,6 +345,7 @@ export class Terrain {
   }
 
   private invalidate(x: number, z: number, r: number) {
+    this.onChange(x, z, r);
     for (const [key, c] of this.chunks) {
       const [cx, cz] = key.split(',').map(Number);
       const mx = (cx + 0.5) * CHUNK;

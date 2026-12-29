@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { Input } from './input';
+import { Trees } from './trees';
 import { World } from './world';
 import { Player, makeJetGeometry, type Jet } from './player';
 import { Enemies, MAX_BANDITS, TYPES, type Enemy, type Kind } from './enemies';
@@ -87,6 +88,10 @@ const approach = new Approach(scene);
 const terrain = new Terrain(scene);
 world.coast = terrain.shore;
 world.land = terrain.group;
+const trees = new Trees(scene, terrain);
+/** Treetops: how hard they shake the jet now, and when they may be heard again. */
+let brush = 0;
+let brushWait = 0;
 /** The one to guard in the holiday mission. */
 const santa = new Santa(scene, terrain);
 missiles.ward = guns.ward = santa;
@@ -205,6 +210,8 @@ function setQuality(q: number) {
   // Phones leave out the close-up detail unless the player asks for High.
   const most = settings.picture === 'auto' && matchMedia('(pointer: coarse)').matches ? 1 : 2;
   terrain.detail = world.detail = Math.min(most, [2, 2, 1, 0][q]);
+  // Trees: not on phones unless the player asks for High.
+  trees.detail = most === 1 || (matchMedia('(pointer: coarse)').matches && settings.picture !== 'high') ? 0 : [2, 2, 1, 0][q];
   world.limitView([7000, 7000, 5200, 3800][q]);
   resize();
 }
@@ -2283,6 +2290,21 @@ function step(now: number) {
   if (combatHud) fx.vapor(enemies.list, player.pos, dt);
   fx.update(dt);
   terrain.update(camera.position);
+  trees.update(camera.position, dt);
+  brush = Math.max(0, brush - dt * 3);
+  brushWait -= dt;
+  if (state === 'flight') {
+    const deep = trees.brushing(player.pos);
+    if (deep > 0) {
+      brush = Math.max(brush, deep);
+      if (brushWait <= 0) {
+        brushWait = 0.14;
+        trees.scatter(player.pos, player.fwd, player.speed, deep);
+        sound.rustle(deep);
+        buzzPhone(15);
+      }
+    }
+  }
 
   // Camera = cockpit.
   camera.position.copy(player.pos);
@@ -2372,6 +2394,10 @@ function step(now: number) {
   if (buzz > 0) {
     camera.rotateX((Math.random() - 0.5) * 0.01 * buzz);
     camera.rotateY((Math.random() - 0.5) * 0.01 * buzz);
+  }
+  if (brush > 0 && !calmMotion) {
+    camera.rotateX(Math.sin(time * 71) * 0.004 * brush);
+    camera.rotateZ(Math.sin(time * 53) * 0.006 * brush);
   }
   world.update(time, camera, menu ? 0 : -viewRoll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
 
@@ -2512,7 +2538,7 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, sound, camera, renderer, world,
+    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, trees, sound, camera, renderer, world,
     settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (me.armor = a),
     setFuel: (f: number) => (me.fuel = f),

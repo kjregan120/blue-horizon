@@ -79,6 +79,32 @@ export function rockTexture() {
   );
 }
 
+/** Clumps of leaves: rounded tufts, big and small. */
+export function leafTexture() {
+  // Distance to the nearest of a jittered grid of points, repeating.
+  const tufts = (cells: number, seed: number) => {
+    const at = (i: number, j: number, k: number) => {
+      const s = Math.sin((((i + cells) % cells) * 127.1 + ((j + cells) % cells) * 311.7 + k * 74.7 + seed) * 1.37) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    return (x: number, y: number) => {
+      const u = x * cells;
+      const v = y * cells;
+      let near = 9;
+      for (let j = Math.floor(v) - 1; j <= Math.floor(v) + 1; j++) {
+        for (let i = Math.floor(u) - 1; i <= Math.floor(u) + 1; i++) {
+          near = Math.min(near, Math.hypot(i + at(i, j, 0) - u, j + at(i, j, 1) - v));
+        }
+      }
+      return Math.max(0, 1 - near);
+    };
+  };
+  const big = tufts(9, 3);
+  const mid = tufts(23, 8);
+  const small = tufts(52, 5);
+  return tile((x, y) => big(x, y) * 0.4 + mid(x, y) * 0.35 + small(x, y) * 0.25, () => 1, 3);
+}
+
 /** Wind ripples; alpha is patches of gust and foam. */
 export function rippleTexture() {
   const n = makeTile(503);
