@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import { Clouds } from './clouds';
 import { haze, SKY_GLSL } from './haze';
 import { MOODS, type Mood, type MoodName } from './moods';
 import { rippleTexture } from './textures';
@@ -7,13 +8,12 @@ import { Snow, Storm } from './weather';
 
 const tinted = ([c, k]: [string, number]) => new THREE.Color(c).multiplyScalar(k);
 
-/** Sky dome, endless ocean and a wrapping cloud field, all following the camera. */
+/** Sky dome, endless ocean and clouds, all following the camera. */
 export class World {
   private sky: THREE.Mesh;
   private ocean: THREE.Mesh;
-  private clouds: THREE.InstancedMesh;
+  private clouds: Clouds;
   private oceanMat: THREE.ShaderMaterial;
-  private cloudMat: THREE.ShaderMaterial;
   private skyMat: THREE.ShaderMaterial;
   private hemi = new THREE.HemisphereLight();
   private sun = new THREE.DirectionalLight();
@@ -29,6 +29,8 @@ export class World {
     this.storm = new Storm(scene);
     this.snow = new Snow(scene);
 
+    const ripples = rippleTexture();
+
     // ---- sky ----
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -39,6 +41,10 @@ export class World {
         uDiscEdge: { value: 0.9993 },
         uStars: { value: 0 },
         uFlash: { value: 0 },
+        uWisps: { value: new THREE.Color() },
+        uWispy: { value: 0 },
+        uTime: { value: 0 },
+        uRipples: { value: ripples },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -50,6 +56,7 @@ export class World {
       fragmentShader: /* glsl */ `
         ${SKY_GLSL}
         uniform vec3 uDisc; uniform float uDiscEdge; uniform float uStars; uniform float uFlash;
+        uniform vec3 uWisps; uniform float uWispy; uniform float uTime; uniform sampler2D uRipples;
         varying vec3 vDir;
         float stars(vec3 d) {
           vec3 p = d * 90.0;
@@ -65,6 +72,13 @@ export class World {
           vec3 col = skyTone(d);
           if (uStars > 0.0) col += vec3(0.85, 0.92, 1.0) * stars(d) * uStars * smoothstep(0.04, 0.35, h);
           col += uDisc * smoothstep(uDiscEdge, uDiscEdge + 0.0004, s);
+          // High, thin cloud: streaks combed out by the wind, on a layer far above.
+          vec2 q = d.xz / (h + 0.14) * 0.16 + uTime * 0.0004;
+          float bend = texture2D(uRipples, q * 0.35).a - 0.5;
+          float streak = texture2D(uRipples, vec2(q.x * 0.45 + q.y * 0.3, q.y * 1.7 - q.x * 1.1) + bend * 0.16).a;
+          float patchy = texture2D(uRipples, q * 0.5 + 0.37).a;
+          float wisp = smoothstep(0.46, 0.95, streak * 0.55 + patchy * 0.5) * uWispy * smoothstep(0.03, 0.22, h);
+          col = mix(col, uWisps + uHzGlow * pow(s, 6.0), wisp);
           col += vec3(0.55, 0.62, 0.75) * uFlash;
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
@@ -89,7 +103,7 @@ export class World {
         uFoam: { value: new THREE.Color() },
         uChop: { value: 1 },
         uDetail: { value: 2 },
-        uRipples: { value: rippleTexture() },
+        uRipples: { value: ripples },
         uChart: { value: null },
       },
       vertexShader: /* glsl */ `
@@ -164,69 +178,7 @@ export class World {
     this.ocean.frustumCulled = false;
     scene.add(this.ocean);
 
-    // ---- clouds: billboards that wrap around the camera in the shader ----
-    const COUNT = 220;
-    const BOX = 9000;
-    this.cloudMat = new THREE.ShaderMaterial({
-      fog: true,
-      transparent: true,
-      depthWrite: false,
-      uniforms: THREE.UniformsUtils.merge([
-        THREE.UniformsLib.fog,
-        { uCam: { value: new THREE.Vector3() }, uBox: { value: BOX }, uRoll: { value: 0 }, uLit: { value: new THREE.Color() }, uShade: { value: new THREE.Color() } },
-      ]),
-      vertexShader: /* glsl */ `
-        #include <fog_pars_vertex>
-        uniform vec3 uCam; uniform float uBox; uniform float uRoll;
-        varying vec2 vUv; varying float vAlpha; varying float vSeed;
-        void main() {
-          vUv = uv;
-          vec3 base = vec3(instanceMatrix[3]);
-          float s = instanceMatrix[0][0];
-          vSeed = fract(base.x * 0.0137 + base.z * 0.0071);
-          vec2 rel = mod(base.xz - uCam.xz + uBox * 0.5, uBox) - uBox * 0.5;
-          vec3 wp = vec3(uCam.x + rel.x, base.y, uCam.z + rel.y);
-          vAlpha = 1.0 - smoothstep(uBox * 0.33, uBox * 0.5, length(rel));
-          vec4 mvPosition = viewMatrix * vec4(wp, 1.0);
-          vec2 o = position.xy * s * vec2(2.0, 0.9);
-          float c = cos(uRoll), sn = sin(uRoll);
-          mvPosition.xy += vec2(c * o.x - sn * o.y, sn * o.x + c * o.y);
-          vAlpha *= smoothstep(60.0, 400.0, -mvPosition.z);
-          gl_Position = projectionMatrix * mvPosition;
-          #include <fog_vertex>
-        }`,
-      fragmentShader: /* glsl */ `
-        #include <fog_pars_fragment>
-        uniform vec3 uLit; uniform vec3 uShade;
-        varying vec2 vUv; varying float vAlpha; varying float vSeed;
-        void main() {
-          vec2 p = vUv - 0.5;
-          float a = 0.0;
-          // a few overlapping puffs make a lumpy cloud
-          for (int i = 0; i < 4; i++) {
-            float fi = float(i);
-            vec2 c = vec2(sin(vSeed * 40.0 + fi * 2.1) * 0.22, cos(vSeed * 23.0 + fi * 1.7) * 0.08);
-            a = max(a, 1.0 - smoothstep(0.08, 0.28 + 0.04 * fi, length(p - c)));
-          }
-          a *= 1.0 - smoothstep(0.25, 0.5, length(p));
-          vec3 col = mix(uShade, uLit, smoothstep(0.2, 0.75, vUv.y));
-          gl_FragColor = vec4(col, a * vAlpha * 0.9);
-          if (gl_FragColor.a < 0.01) discard;
-          #include <colorspace_fragment>
-          #include <fog_fragment>
-        }`,
-    });
-    this.clouds = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), this.cloudMat, COUNT);
-    const m = new THREE.Matrix4();
-    for (let i = 0; i < COUNT; i++) {
-      const s = 180 + Math.random() * 420;
-      m.makeScale(s, s, s);
-      m.setPosition((Math.random() - 0.5) * BOX, 700 + Math.random() * 1500, (Math.random() - 0.5) * BOX);
-      this.clouds.setMatrixAt(i, m);
-    }
-    this.clouds.frustumCulled = false;
-    this.clouds.renderOrder = 5;
-    scene.add(this.clouds);
+    this.clouds = new Clouds(scene, ripples);
     this.setMood('noon');
   }
 
@@ -249,6 +201,8 @@ export class World {
     s.uDisc.value.copy(tinted(m.disc));
     s.uDiscEdge.value = m.discEdge;
     s.uStars.value = m.stars;
+    s.uWisps.value.set(m.cloudLit);
+    s.uWispy.value = m.wisps;
     const o = this.oceanMat.uniforms;
     o.uSun.value.copy(sunDir);
     o.uDeep.value.set(m.deep);
@@ -256,8 +210,7 @@ export class World {
     o.uChop.value = m.chop;
     o.uFoam.value.set(m.skyLight).multiplyScalar(m.fill * 0.3).add(tinted([m.sun, m.sunPower * 0.16]));
     o.uGlitter.value.copy(tinted(m.glitter));
-    this.cloudMat.uniforms.uLit.value.set(m.cloudLit);
-    this.cloudMat.uniforms.uShade.value.set(m.cloudShade);
+    this.clouds.setMood(m, sunDir);
     this.storm.set(m.storm);
     this.snow.set(!!m.snow);
     this.limitView(this.viewLimit);
@@ -271,6 +224,7 @@ export class World {
   /** How fine the ripples get: 2 all of them, 0 only the broad ones. */
   set detail(d: number) {
     this.oceanMat.uniforms.uDetail.value = d;
+    this.clouds.detail = d;
   }
 
   /** Slow devices draw less terrain: bring the haze in to match. */
@@ -278,6 +232,11 @@ export class World {
     this.viewLimit = far;
     this.fog.far = Math.min(far, this.mood.fogFar);
     this.fog.near = this.mood.fogNear;
+  }
+
+  /** Work for the graphics chip before the first pictures. */
+  prepare(renderer: THREE.WebGLRenderer) {
+    this.clouds.bake(renderer);
   }
 
   update(time: number, camera: THREE.PerspectiveCamera, roll: number, dt: number, vel: THREE.Vector3) {
@@ -288,7 +247,7 @@ export class World {
     this.sky.position.copy(camera.position);
     this.ocean.position.set(Math.round(camera.position.x / 100) * 100, 0, Math.round(camera.position.z / 100) * 100);
     this.oceanMat.uniforms.uTime.value = time;
-    this.cloudMat.uniforms.uCam.value.copy(camera.position);
-    this.cloudMat.uniforms.uRoll.value = roll;
+    this.skyMat.uniforms.uTime.value = time;
+    this.clouds.update(time, camera.position, roll);
   }
 }

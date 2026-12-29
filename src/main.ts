@@ -2380,6 +2380,7 @@ function step(now: number) {
   camera.updateMatrixWorld();
 
   if (!document.hidden) {
+    world.prepare(renderer);
     renderer.render(scene, camera);
     renderMirror(dt, combatHud);
   }
