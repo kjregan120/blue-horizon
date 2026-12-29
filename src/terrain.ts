@@ -263,7 +263,7 @@ export class Terrain {
     uCliff: { value: new THREE.Color() },
     uCap: { value: new THREE.Color() },
   };
-  private group = new THREE.Group();
+  readonly group = new THREE.Group();
 
   constructor(scene: THREE.Scene) {
     this.shore.wrapS = this.shore.wrapT = THREE.RepeatWrapping;

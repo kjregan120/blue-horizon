@@ -86,6 +86,7 @@ const refuel = new Refuel(scene);
 const approach = new Approach(scene);
 const terrain = new Terrain(scene);
 world.coast = terrain.shore;
+world.land = terrain.group;
 /** The one to guard in the holiday mission. */
 const santa = new Santa(scene, terrain);
 missiles.ward = guns.ward = santa;
@@ -2380,7 +2381,7 @@ function step(now: number) {
   camera.updateMatrixWorld();
 
   if (!document.hidden) {
-    world.prepare(renderer);
+    world.prepare(renderer, camera);
     renderer.render(scene, camera);
     renderMirror(dt, combatHud);
   }

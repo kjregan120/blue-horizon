@@ -22,6 +22,8 @@ export class World {
   readonly storm: Storm;
   private snow: Snow;
   mood: Mood = MOODS.noon;
+  /** What can stand in front of a cloud. */
+  land?: THREE.Object3D;
 
   constructor(scene: THREE.Scene) {
     scene.fog = this.fog;
@@ -275,9 +277,9 @@ export class World {
     this.clouds.horizon = far > 4000;
   }
 
-  /** Work for the graphics chip before the first pictures. */
-  prepare(renderer: THREE.WebGLRenderer) {
-    this.clouds.bake(renderer);
+  /** Work for the graphics chip before each picture. */
+  prepare(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) {
+    this.clouds.bake(renderer, camera, this.land);
   }
 
   update(time: number, camera: THREE.PerspectiveCamera, roll: number, dt: number, vel: THREE.Vector3) {
