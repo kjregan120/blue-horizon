@@ -1572,6 +1572,7 @@ function onGunHit(e: Enemy, at: THREE.Vector3) {
 function damagePlayer(amount: number) {
   if (me.shield > 0 || state !== 'flight' || fadeDir > 0) return;
   me.armor -= amount * level.damage;
+  player.breakOff();
   damageFlash = 0.8;
   shake = Math.max(shake, 1.2);
   sound.damage();
@@ -1616,6 +1617,7 @@ function respawn() {
   player.pos.y = Math.max(player.pos.y, 700, high + 300);
   player.pitch = 0;
   player.roll = 0;
+  player.steady();
   // Give the pilot room: nobody parked right on their nose.
   // (In a squad they may be busy with someone else: the shield has to do.)
   for (const e of enemies.list) {
@@ -2089,9 +2091,10 @@ function step(now: number) {
   // a reason to lower the picture for the rest of the session.
   if (mirrorOpen <= 0) watchFrameRate(realDt);
 
-  input.update(dt, state !== 'flight' || idle() ? 'off' : phase === 'leg' || phase === 'boss' ? 'aim' : 'stick', player);
+  input.update(dt, state !== 'flight' || idle() || player.move === 'loop' ? 'off' : phase === 'leg' || phase === 'boss' ? 'aim' : 'stick', player);
   const wantMissile = input.takeMissile();
   const wantFlare = input.takeFlare();
+  const wantTrick = input.takeTrick();
 
   if (afterFn && state !== 'down') { // wait for a respawn before moving on
     afterT -= dt;
@@ -2124,7 +2127,16 @@ function step(now: number) {
         attract.x = 0.2; // a wide circle
         player.update(dt, autopilot());
         me.shield = 1;
-      } else player.update(dt, input);
+      } else {
+        if (wantTrick && combat) {
+          const no = player.trick(wantTrick);
+          if (!no) {
+            sound.flyby(wantTrick === 'left' ? -0.6 : wantTrick === 'right' ? 0.6 : 0);
+            buzzPhone(20);
+          } else if (no !== 'busy') flash(no === 'low' ? (wantTrick === 'loop' ? 'TOO LOW TO LOOP' : 'TOO LOW TO ROLL') : 'TOO HIGH TO LOOP', 1.2);
+        }
+        player.update(dt, input);
+      }
       if (!hostSilent() && !idle() && !special) me.fuel -= dt * FUEL_BURN * level.fuel * (player.boosting ? 2 : 1);
       if (me.fuel <= 0 && fadeDir <= 0) {
         me.fuel = 0;
@@ -2312,19 +2324,21 @@ function step(now: number) {
   // Camera = cockpit.
   camera.position.copy(player.pos);
   camera.quaternion.copy(player.quat);
+  // Whoever asked their device for less motion sees the move, but isn't tumbled by it.
+  if (calmMotion && (player.move || player.spin)) camera.quaternion.setFromEuler(new THREE.Euler(player.calmPitch, player.heading, player.roll, 'YXZ'));
   // With the mouse, the horizon stays flatter: right on the desk is right on the screen.
   unlean += ((state === 'flight' && input.aiming ? 0.6 : 0) - unlean) * Math.min(1, dt * 5);
-  let viewRoll = player.roll * (1 - unlean);
+  let viewRoll = player.roll * (1 - unlean) + (calmMotion ? 0 : player.spin + (player.inverted ? Math.PI : 0));
   if (unlean > 0.001) camera.rotateZ(-player.roll * unlean);
   // Outside view: in a fight, and to see your own jet go down. Refuelling and landing need the cockpit.
   outside = settings.view === 'chase' ? combatHud || (state === 'down' && !crashed && outside) : false;
   if (outside && state === 'flight') {
-    chase.place(camera, player, dt, calmMotion ? 0 : rush, groundAt);
+    chase.place(camera, player, dt, calmMotion ? 0 : rush, groundAt, calmMotion);
     viewRoll = chase.roll;
     showJet.position.copy(player.pos);
     showJet.quaternion.copy(player.quat);
     burner.scale.setScalar((player.boosting ? 3.8 : 2.4) + Math.random() * 0.5);
-    if (Math.abs(player.roll) > 0.6) fx.wingtips(player.pos, player.right, player.fwd, player.speed * dt, 0.5, 0.7);
+    if (Math.abs(player.roll) > 0.6 || player.move) fx.wingtips(player.pos, player.right, player.fwd, player.speed * dt, 0.5, 0.7);
     wreckGone = false;
   } else if (!outside) chase.cut();
   // Blink while shielded, like teammates do.

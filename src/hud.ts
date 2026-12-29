@@ -626,8 +626,10 @@ export class Hud {
     ctx.translate(gx, gy);
     ctx.rotate(s.roll);
     ctx.font = `${Math.round(9 * u)}px ui-monospace, monospace`;
+    // Past the vertical in a loop, count back down to the other horizon.
+    const nose = Math.asin(Math.sin(p.pitch));
     for (let deg = -80; deg <= 80; deg += 10) {
-      const a = THREE.MathUtils.degToRad(deg) - p.pitch;
+      const a = THREE.MathUtils.degToRad(deg) - nose;
       if (Math.abs(a) > 0.9) continue;
       const y = -Math.tan(a) * f;
       const half = deg === 0 ? 110 * u : 38 * u;

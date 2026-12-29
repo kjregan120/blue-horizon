@@ -26,9 +26,9 @@ export class ChaseView {
     this.fresh = true;
   }
 
-  /** `push` 0..1 moves the camera back while boosting. */
-  place(camera: THREE.PerspectiveCamera, player: Player, dt: number, push: number, ground: (x: number, z: number) => number) {
-    want.setFromEuler(euler.set(player.pitch, player.heading, player.roll * LEAN));
+  /** `push` 0..1 moves the camera back while boosting. `calm`: stay upright while the jet loops. */
+  place(camera: THREE.PerspectiveCamera, player: Player, dt: number, push: number, ground: (x: number, z: number) => number, calm = false) {
+    want.setFromEuler(euler.set(calm ? player.calmPitch : player.pitch, player.heading, player.roll * LEAN));
     if (this.fresh) this.quat.copy(want);
     else this.quat.slerp(want, 1 - Math.exp(-dt * FOLLOW));
     camera.quaternion.copy(this.quat);
