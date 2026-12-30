@@ -922,6 +922,8 @@ function applyMission(index: number) {
 }
 
 /** `fresh` starts a new run (score and jets reset) from any unlocked mission. */
+/** Seconds until the carrier is built, behind the loadout cards (0: not waiting). */
+let shipIn = 0;
 function showLoadout(fresh: boolean) {
   if (fresh) {
     score = 0;
@@ -938,7 +940,7 @@ function showLoadout(fresh: boolean) {
   sound.play(special ? 'carol' : 'title');
   showOverlay(loadoutEl);
   // Get the ship ready while the player reads: the mission begins on its deck.
-  if (!special && !noLaunch) setTimeout(() => state === 'loadout' && approach.carrier.prepare(renderer, camera, scene), 300);
+  shipIn = !special && !noLaunch ? 0.4 : 0;
 }
 
 function pickMission(index: number) {
@@ -2143,6 +2145,7 @@ function step(now: number) {
   }
 
   const menu = state === 'title' || state === 'squad' || state === 'over' || state === 'loadout';
+  if (shipIn > 0 && (shipIn -= dt) <= 0 && state === 'loadout') approach.carrier.prepare(renderer, camera, scene);
   if (menu) {
     // Attract mode: weave across the islands, rising and falling with the land.
     attract.x = Math.sin(time * 0.25) * 0.55;
