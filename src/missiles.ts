@@ -49,6 +49,7 @@ export interface Missile {
   breakT: number; // seconds of hard break held inside the window
   bounceT: number; // seconds before it can bounce off someone under guard again
   needRelease: boolean; // was already breaking when the window opened
+  rollSeen: number; // the last of the player's barrel rolls it has made up its mind about
   mesh: THREE.Group;
 }
 
@@ -65,6 +66,10 @@ const OVERSHOOT_RANGE = 260;
 const BREAK_FAR = 650; // metres: the BREAK window opens
 const BREAK_NEAR = 90; // inside this the warhead is committed
 const BREAK_HOLD = 0.18; // seconds of hard break needed
+// A barrel roll only might fool a missile: likelier the closer it was.
+const ROLL_NEAR = 200; // metres: as good as it gets
+const ROLL_BEST = 0.8;
+const ROLL_WORST = 0.25; // as the window opens
 
 const segFrom = new THREE.Vector3();
 /** Closest distance² from `p` to the segment a→b (swept fuse check). */
@@ -140,7 +145,7 @@ export class Missiles {
       scene.add(g);
       const m: Missile = {
         owner: 'player', spec: PLAYER_MSL, pos: new THREE.Vector3(), dir: new THREE.Vector3(), speed: 0,
-        age: 0, active: false, target: null, chasing: null, mate: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, bounceT: 0, needRelease: false, mesh: g,
+        age: 0, active: false, target: null, chasing: null, mate: null, trailT: 0, closest: Infinity, inWindow: false, breakT: 0, bounceT: 0, needRelease: false, rollSeen: -1, mesh: g,
       };
       this.list.push(m);
       return m;
@@ -176,6 +181,7 @@ export class Missiles {
     m.inWindow = false;
     m.breakT = m.bounceT = 0;
     m.needRelease = false;
+    m.rollSeen = -1;
     m.mesh.visible = true;
     return m;
   }
@@ -401,9 +407,14 @@ export class Missiles {
           // to start it at the right moment.
           if (m.inWindow && !was) m.needRelease = player.breaking;
           if (!player.breaking) m.needRelease = false;
-          if (m.inWindow && player.breaking && !m.needRelease) m.breakT += dt;
+          let fooled = false;
+          if (m.inWindow && player.rolling && !m.needRelease && m.rollSeen !== player.rolls) {
+            m.rollSeen = player.rolls;
+            fooled = Math.random() < THREE.MathUtils.mapLinear(Math.max(dist, ROLL_NEAR), ROLL_NEAR, BREAK_FAR, ROLL_BEST, ROLL_WORST);
+          }
+          if (m.inWindow && player.breaking && !player.rolling && !m.needRelease) m.breakT += dt;
           else m.breakT = Math.max(0, m.breakT - dt * 0.5);
-          if (m.breakT >= BREAK_HOLD) {
+          if (fooled || m.breakT >= BREAK_HOLD) {
             m.chasing = null;
             m.inWindow = false;
             goal = null;

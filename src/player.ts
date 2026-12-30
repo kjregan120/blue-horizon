@@ -50,6 +50,8 @@ export class Player {
   move: Trick | null = null;
   /** Extra roll on top of `roll`, from a barrel roll. */
   spin = 0;
+  /** Barrel rolls begun so far: each gives a missile one chance to be fooled. */
+  rolls = 0;
   private moveT = 0;
   private from = 0; // pitch (loop) as the move began
   private pulled = 0; // seconds the stick has been held right back
@@ -76,6 +78,11 @@ export class Player {
   steady() {
     this.move = null;
     this.spin = this.moveT = this.rest = this.righting = this.pulled = 0;
+  }
+
+  /** In a barrel roll. */
+  get rolling() {
+    return this.move === 'left' || this.move === 'right';
   }
 
   /** Upside down, part way round a loop. */
@@ -110,6 +117,7 @@ export class Player {
       }
     } else if (over(0) < 30) return 'low';
     this.move = t;
+    if (t !== 'loop') this.rolls++;
     this.moveT = 0;
     this.from = this.pitch;
     return null;
