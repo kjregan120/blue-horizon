@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { colorize, makeJetGeometry, mergeNonIndexed } from './player';
-import { radialTexture } from './fx';
 
 /** Build one flat-shaded mesh from coloured parts. */
 function build(parts: [THREE.BufferGeometry, THREE.ColorRepresentation][]) {
@@ -30,49 +29,6 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number) {
   const g = new THREE.BoxGeometry(w, h, d);
   g.translate(x, y, z);
   return g;
-}
-
-// ---------------------------------------------------------------- carrier
-
-/** Deck height above the waterline, metres. */
-export const DECK_Y = 17.5;
-/** Arresting wires, measured from the carrier's centre toward the stern (+z). */
-export const WIRES_Z = 90;
-export const CARRIER_HALF_LEN = 150;
-export const DECK_HALF_W = 20;
-
-export function makeCarrier() {
-  const parts: [THREE.BufferGeometry, THREE.ColorRepresentation][] = [
-    [hull(17, 300, 45, 0, 16), '#5f6873'],
-    [hull(DECK_HALF_W, 304, 50, 16, DECK_Y), '#3b4046'],
-    // Island on the starboard side, with a mast.
-    [box(9, 20, 34, 15, DECK_Y + 10, 15), '#77808b'],
-    [box(7, 6, 16, 15, DECK_Y + 23, 12), '#69727c'],
-    [box(1, 14, 1, 15, DECK_Y + 33, 10), '#4a5058'],
-    [box(5, 1, 5, 15, DECK_Y + 34, 10), '#d64a3a'],
-  ];
-  // Painted centreline and edge lines.
-  for (let z = -140; z < 140; z += 16) parts.push([box(0.9, 0.12, 9, 0, DECK_Y + 0.06, z), '#f2f2ea']);
-  for (const x of [-DECK_HALF_W + 2, DECK_HALF_W - 2]) parts.push([box(0.5, 0.12, 280, x, DECK_Y + 0.06, -5), '#e8d36a']);
-  // Wires and the stern's warning stripes.
-  for (const dz of [-6, 0, 6]) parts.push([box(30, 0.2, 0.4, 0, DECK_Y + 0.1, WIRES_Z + dz), '#cfd3d6']);
-  for (let x = -18; x < 18; x += 6) parts.push([box(3, 0.14, 3, x + 1.5, DECK_Y + 0.07, CARRIER_HALF_LEN - 2), '#e04a3a']);
-
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0.15, flatShading: true });
-  const mesh = new THREE.Mesh(build(parts), mat);
-
-  // Landing lights down the centreline, bright enough to find from far out.
-  const lightGeo = new THREE.BufferGeometry();
-  const pts: number[] = [];
-  for (let z = CARRIER_HALF_LEN; z > -100; z -= 12) pts.push(0, DECK_Y + 0.4, z);
-  lightGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  const lights = new THREE.Points(lightGeo, new THREE.PointsMaterial({
-      color: '#9effb8', size: 1.4, sizeAttenuation: true, fog: false, transparent: true, depthWrite: false,
-      map: radialTexture([[0, 'rgba(255,255,255,1)'], [0.35, 'rgba(255,255,255,0.8)'], [1, 'rgba(255,255,255,0)']]),
-    }));
-  mesh.add(lights);
-  mesh.visible = false;
-  return mesh;
 }
 
 // ---------------------------------------------------------------- tanker

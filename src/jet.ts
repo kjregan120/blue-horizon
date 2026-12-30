@@ -34,6 +34,9 @@ class Hull {
   private col: number[] = [];
   private uv: number[] = [];
 
+  /** `chord`: points across each side of a wing. */
+  constructor(private chord = 14) {}
+
   /** A grid of points, shaded smoothly; `flip` turns it inside out. */
   sheet(rows: THREE.Vector3[][], color: THREE.ColorRepresentation, { flip = false, closed = false, side = undefined as Side | 'plain' | undefined } = {}) {
     if (closed) flip = !flip; // rings run anticlockwise seen from behind
@@ -88,7 +91,7 @@ class Hull {
    * `place` puts a point (out, up from its own plane, z) on the jet.
    */
   foil(sections: [number, number, number, number][], place: (out: number, up: number, z: number) => THREE.Vector3, color: THREE.ColorRepresentation, flip: boolean, side?: Side) {
-    const N = 14;
+    const N = this.chord;
     const rows = sections.map(([out, le, te, thick]) => {
       const row: THREE.Vector3[] = [];
       // From the trailing edge over the top to the leading edge and back underneath.
@@ -214,6 +217,74 @@ function shape(paint: { body: string; wing: string; fin: string }) {
     }
   }
   return h.build();
+}
+
+/**
+ * The same jet with far fewer triangles, for the ones parked on a deck or passing at a
+ * distance. `folded`: outer wings up; `gear`: standing on its wheels, tyres at y = -2.3.
+ */
+export function plainJetShape(accent: string, { folded = false, gear = false } = {}) {
+  const h = new Hull(3);
+  const body = '#8b96a2';
+  const wingC = '#87929e';
+  const zs = [-9.7, -9.2, -8.3, -7, -5.4, -3.8, -2.4, -1, 0.8, 2.8, 4.6, 5.9];
+  h.sheet(zs.map((z) => ring(z, through(BODY, z, 1), through(BODY, z, 2) + 0.42 * Math.exp(-(((z + 1.2) / 2.1) ** 2)) * THREE.MathUtils.smoothstep(z, -4.6, -2.2), through(BODY, z, 3), through(BODY, z, 4), 14)), body, { closed: true });
+  h.tube(0, 0, [[5.7, 0.88], [6.4, 0.84], [6.95, 0.7], [6.9, 0.62], [6.2, 0.0]], '#57514b', false, 12);
+  // Glass, dark and shut.
+  h.sheet(Array.from({ length: 8 }, (_, i) => {
+    const z = lerp(-6.5, -2, i / 7);
+    const up = Math.sin((i / 7) * Math.PI) ** 0.7;
+    return Array.from({ length: 8 }, (_, k) => {
+      const a = (k / 7) * Math.PI;
+      return new THREE.Vector3(Math.cos(a) * 0.52 * Math.max(0.05, up), through(BODY, z, 2) - 0.1 + Math.sin(a) * (0.1 + 0.68 * up), z);
+    });
+  }), '#1b232c', { flip: true, side: 'plain' });
+  const HINGE = 3.9;
+  for (const s of [1, -1]) {
+    const flip = s < 0;
+    const duct = (z: number, grow: number) => {
+      const t = THREE.MathUtils.smoothstep(z, -3.2, 3.4);
+      return ring(z, lerp(0.36, 0.2, t) * grow, lerp(0.42, 0.3, t) * grow + 0.02, -lerp(0.74, 0.5, t) * grow, 4.5, 8, s * lerp(1.2, 0.98, t));
+    };
+    h.sheet([duct(-3.2, 1), duct(-1, 1), duct(1.4, 1), duct(3.8, 1)], body, { closed: true });
+    h.sheet([duct(-3.15, 0.95), duct(-3.1, 0.01)], '#0b0d10', { closed: true, flip: true, side: 'plain' });
+    const inner = (out: number, up: number, z: number) => new THREE.Vector3(s * out, 0.12 + up - (out - 1) * 0.035, z);
+    const turn = 1.75; // folded a little past upright
+    const outer = (out: number, up: number, z: number) => (folded
+      ? new THREE.Vector3(s * (HINGE + Math.cos(turn) * (out - HINGE) - Math.sin(turn) * up), 0.02 + Math.sin(turn) * (out - HINGE) + Math.cos(turn) * up, z)
+      : inner(out, up, z));
+    h.foil([[0.7, -5.1, 4.1, 0.1], [1.4, -3.2, 4.1, 0.27], [2.3, -1.05, 4.05, 0.26], [HINGE, 0.52, 3.98, 0.19]], inner, wingC, flip, 'top');
+    h.foil([[HINGE, 0.52, 3.98, 0.19], [6.35, 2.6, 3.85, 0.09]], outer, wingC, flip, 'top');
+    h.foil([[0.75, 4.2, 6.7, 0.15], [3.5, 6.25, 7.35, 0.06]], (out, up, z) => new THREE.Vector3(s * out, -0.12 + up - (out - 0.8) * 0.05, z), wingC, flip, 'top');
+    const lean = 0.42;
+    const fin = (out: number, up: number, z: number) => new THREE.Vector3(s * (0.8 + Math.sin(lean) * out - Math.cos(lean) * up), 0.55 + Math.cos(lean) * out + Math.sin(lean) * up, z);
+    const side = s > 0 ? 'right' : 'left';
+    h.foil([[0, 2.2, 5.5, 0.17], [0.5, 2.75, 5.6, 0.16], [2.75, 5.15, 6.05, 0.06]], fin, body, flip, side);
+    h.foil([[1.72, 3.96, 5.88, 0.106], [2.3, 4.55, 6.01, 0.09]], fin, accent, flip, side);
+    if (gear) {
+      h.sheet([[[1.05, -0.8], [1.35, -1.9]], [[1.2, -0.8], [1.5, -1.9]]].map((r) => r.map(([x, y]) => new THREE.Vector3(s * x, y, 2.2))), '#d9dcdf', { side: 'plain' });
+      h.sheet([[[1.05, -0.8], [1.35, -1.9]], [[1.2, -0.8], [1.5, -1.9]]].map((r) => r.map(([x, y]) => new THREE.Vector3(s * x, y, 2.2))), '#d9dcdf', { side: 'plain', flip: true });
+      wheel(h, s * 1.5, -1.9, 2.2, 0.4);
+    }
+  }
+  if (gear) {
+    h.tube(0, -1.95, [[-5.75, 0.05], [-5.65, 0.05]], '#d9dcdf', false, 6);
+    const leg = [[-0.07, -0.5], [-0.07, -2]].map(([x, y]) => [new THREE.Vector3(x, y, -5.7), new THREE.Vector3(-x, y, -5.7)]);
+    h.sheet(leg, '#d9dcdf', { side: 'plain' });
+    h.sheet(leg, '#d9dcdf', { side: 'plain', flip: true });
+    wheel(h, 0.14, -2, -5.7, 0.3);
+    wheel(h, -0.14, -2, -5.7, 0.3);
+  }
+  return h.build();
+}
+
+function wheel(h: Hull, x: number, y: number, z: number, r: number) {
+  const disc = (dx: number, rr: number) => Array.from({ length: 11 }, (_, k) => {
+    const a = (k / 10) * Math.PI * 2;
+    return new THREE.Vector3(x + dx, y + Math.sin(a) * rr, z + Math.cos(a) * rr);
+  });
+  h.sheet([disc(-0.1, 0.01), disc(-0.1, r), disc(0.1, r), disc(0.1, 0.01)], '#17191c', { closed: true, side: 'plain' });
+  h.sheet([disc(-0.1, 0.01), disc(-0.1, r), disc(0.1, r), disc(0.1, 0.01)], '#17191c', { closed: true, side: 'plain', flip: true });
 }
 
 /** The hot end: petals outside, dark and glowing inside. */
@@ -472,10 +543,13 @@ const SURROUNDINGS = /* glsl */ `
 
 export class HeroJet extends THREE.Group {
   private sea = { value: new THREE.Color() };
+  /** Its paint, for the other jets of the squadron. */
+  readonly paint: THREE.Texture;
 
   constructor(accent: string, size: number) {
     super();
     const art = paintwork(size);
+    this.paint = art.color;
     const skin = this.shiny(0.75, {
       vertexColors: true, map: art.color, roughnessMap: art.skin, metalnessMap: art.skin, bumpMap: art.skin,
       roughness: 1, metalness: 1, bumpScale: 1.2,

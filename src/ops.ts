@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Player } from './player';
-import { CARRIER_HALF_LEN, DECK_HALF_W, DECK_Y, DROGUE, WIRES_Z, makeCarrier, makeTanker } from './props';
+import { CARRIER_HALF_LEN, CarrierGroup, DECK_HALF_W, DECK_Y, WIRES_Z } from './carrier';
+import { DROGUE, makeTanker } from './props';
 
 type Stick = { x: number; y: number; boost: boolean };
 
@@ -143,7 +144,8 @@ const BOW_D = -(CARRIER_HALF_LEN + WIRES_Z);
  * `h` the height of the wheels above the deck.
  */
 export class Approach {
-  readonly carrier: THREE.Mesh;
+  /** The ship, and the ones around it. */
+  readonly carrier = new CarrierGroup();
   heading = 0;
   wires = new THREE.Vector3();
   d = 0;
@@ -167,7 +169,6 @@ export class Approach {
   private t = 0;
 
   constructor(scene: THREE.Scene) {
-    this.carrier = makeCarrier();
     scene.add(this.carrier);
   }
 
@@ -208,7 +209,7 @@ export class Approach {
     this.wires.copy(player.pos).setY(DECK_Y).addScaledVector(fwd, this.d).addScaledVector(right, -this.lat);
     this.carrier.position.copy(this.wires).setY(0).addScaledVector(fwd, WIRES_Z);
     this.carrier.rotation.set(0, this.heading, 0);
-    this.carrier.visible = true;
+    this.carrier.show();
     this.place(player);
   }
 

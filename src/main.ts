@@ -107,6 +107,7 @@ const HOME_CLEARING = 2600;
 /** The jet you see from outside, behind the menus. */
 const plainJet = new URLSearchParams(location.search).get('jet') === 'old';
 const hero = plainJet ? null : new HeroJet('#2f7fd0', matchMedia('(pointer: coarse)').matches ? 1024 : 2048);
+approach.carrier.paint = hero?.paint ?? null;
 const showJet: THREE.Object3D = hero ?? new THREE.Mesh(
   makeJetGeometry('#2f7fd0'),
   new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.35, flatShading: true }),
@@ -215,6 +216,7 @@ function setQuality(q: number) {
   terrain.detail = world.detail = Math.min(most, [2, 2, 1, 0][q]);
   // Trees: not on phones unless the player asks for High.
   trees.detail = most === 1 || (matchMedia('(pointer: coarse)').matches && settings.picture !== 'high') ? 0 : [2, 2, 1, 0][q];
+  approach.carrier.detail = [2, 2, 1, 0][q] && Math.min(most, [2, 2, 1, 0][q]);
   world.limitView([7000, 7000, 5200, 3800][q]);
   resize();
 }
@@ -1232,6 +1234,7 @@ function startRefuel() {
     high = Math.max(high, terrain.ground(player.pos.x - Math.sin(player.heading) * d, player.pos.z - Math.cos(player.heading) * d));
   }
   refuel.begin(player, high + 350);
+  approach.carrier.prepare(renderer, camera, scene); // the landing comes later: get the ship ready behind this cut
   terrain.update(player.pos, Infinity);
   flash('JOIN THE TANKER', 2.5);
   setStage();
@@ -1421,6 +1424,8 @@ function startApproach() {
   // Open sea around the carrier and the whole approach path.
   const mid = approach.pathPoint(800, new THREE.Vector3());
   terrain.addClearing(mid.x, mid.z, 2400);
+  const sea = approach.pathPoint(-450, new THREE.Vector3()); // and room for the ships around it
+  terrain.addClearing(sea.x, sea.z, 2700);
   terrain.update(player.pos, Infinity);
   flash('LAND ON THE CARRIER', 3);
   if (first) setStage();
@@ -2417,6 +2422,7 @@ function step(now: number) {
     camera.rotateX(Math.sin(time * 71) * 0.004 * brush);
     camera.rotateZ(Math.sin(time * 53) * 0.006 * brush);
   }
+  approach.carrier.update(dt);
   hero?.over(world.mood.deep);
   world.update(time, camera, menu ? 0 : -viewRoll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
 
