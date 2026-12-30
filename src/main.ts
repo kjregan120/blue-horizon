@@ -1611,7 +1611,6 @@ function onGunHit(e: Enemy, at: THREE.Vector3) {
 function damagePlayer(amount: number) {
   if (me.shield > 0 || state !== 'flight' || fadeDir > 0) return;
   me.armor -= amount * level.damage;
-  player.breakOff();
   damageFlash = 0.8;
   shake = Math.max(shake, 1.2);
   sound.damage();
@@ -2368,10 +2367,11 @@ function step(now: number) {
   camera.position.copy(player.pos);
   camera.quaternion.copy(player.quat);
   // Whoever asked their device for less motion sees the move, but isn't tumbled by it.
-  if (calmMotion && (player.move || player.spin)) camera.quaternion.setFromEuler(new THREE.Euler(player.calmPitch, player.heading, player.roll, 'YXZ'));
+  if (calmMotion) player.calmView(camera.quaternion);
   // With the mouse, the horizon stays flatter: right on the desk is right on the screen.
   unlean += ((state === 'flight' && input.aiming ? 0.6 : 0) - unlean) * Math.min(1, dt * 5);
-  let viewRoll = player.roll * (1 - unlean) + (calmMotion ? 0 : player.spin + (player.inverted ? Math.PI : 0));
+  let viewRoll = player.roll * (1 - unlean) + (calmMotion ? 0 : player.spin);
+  if (calmMotion && player.move === 'loop') viewRoll = 0;
   if (unlean > 0.001) camera.rotateZ(-player.roll * unlean);
   // Outside view: in a fight, and to see your own jet go down. Refuelling and landing need the cockpit.
   const launching = state === 'flight' && phase === 'launch';
