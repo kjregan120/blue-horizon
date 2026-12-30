@@ -164,7 +164,7 @@ function deckPaint(px: number) {
     g.restore();
   };
   track(10, -78, 10, -174);
-  track(-6, -78, -5, -174);
+  track(READY.x, -78, READY.x, -174);
   track(-26, 18, -36, -62);
   track(-34, 26, -41, -56);
 
@@ -391,6 +391,8 @@ export class CarrierGroup extends THREE.Group {
   /** The squadron's paint, if there is any. */
   paint: THREE.Texture | null = null;
   private built = false;
+  private ship = new THREE.Group();
+  private ready!: THREE.Mesh;
   private t = 0;
   private torn: THREE.Texture | null = null;
   private jets!: THREE.InstancedMesh;
@@ -410,7 +412,7 @@ export class CarrierGroup extends THREE.Group {
   /** Build it the first time it's needed: it's only ever seen at the end of a mission. */
   private build() {
     this.built = true;
-    const ship = new THREE.Group();
+    const ship = this.ship;
     // Turn the ship under the strip: the strip's stern end stays put.
     ship.rotation.y = -ANGLE;
     ship.position.set(-(2 * Math.cos(ANGLE) - (AFT - 2) * Math.sin(ANGLE)), 0, AFT - 2 - (2 * Math.sin(ANGLE) + (AFT - 2) * Math.cos(ANGLE)));
@@ -453,9 +455,8 @@ export class CarrierGroup extends THREE.Group {
     // Aircraft.
     const skin = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.paint, roughness: 0.55, metalness: 0.08, side: THREE.DoubleSide });
     this.jets = new THREE.InstancedMesh(plainJetShape('#2f7fd0', { folded: true, gear: true }), skin, PARKED.length);
-    PARKED.forEach((p, i) => place(this.jets, i, p.x, DECK_Y + 2.3, p.z, p.turn));
     ship.add(this.jets);
-    const ready = new THREE.Mesh(plainJetShape('#2f7fd0', { gear: true }), skin);
+    const ready = (this.ready = new THREE.Mesh(plainJetShape('#2f7fd0', { gear: true }), skin));
     ready.position.set(READY.x, DECK_Y + 2.3, READY.z);
     ship.add(ready);
     const clean = plainJetShape('#2f7fd0');
@@ -489,7 +490,7 @@ export class CarrierGroup extends THREE.Group {
     this.small.push(tractors);
     const r = random(41);
     const people: Spot[] = [
-      { x: -10, z: -92, turn: -2.2 }, { x: -1.6, z: -90, turn: 2.3 }, { x: -11.5, z: -84, turn: -1.6 }, { x: 1.6, z: -80, turn: 1.6 }, // round the launch
+      { x: -14.4, z: -90, turn: -2.2 }, { x: 3.2, z: -91, turn: 2 }, { x: -14, z: -82, turn: -1.6 }, { x: 2.8, z: -80, turn: 1.6 }, // round the launch, clear of the wings
       ...[0, 1, 2, 3].map((k) => ({ x: 24.6 - (k % 2) * 0.9, z: 33 + k * 1.4, turn: 1.4 + r() })), // by the tower
       ...Array.from({ length: 15 }, () => {
         const p = PARKED[Math.floor(r() * PARKED.length)];
@@ -497,7 +498,9 @@ export class CarrierGroup extends THREE.Group {
         // Beside the nose, never out over the strip.
         const x = p.x - Math.sin(p.turn) * 5 + s * Math.cos(p.turn) * 2.6;
         const z = p.z - Math.cos(p.turn) * 5 - s * Math.sin(p.turn) * 2.6;
-        return { x: Math.max(x, z > -45 ? strip(z) + 23 : -99), z, turn: r() * 6.28 };
+        // ...nor in the way of a launch.
+        const clear = z < -70 && x > READY.x - 8 && x < READY.x + 8.6 ? READY.x + 8.6 : x;
+        return { x: Math.max(clear, z > -45 ? strip(z) + 23 : -99), z, turn: r() * 6.28 };
       }),
     ];
     this.walkers = [{ x: 22, z: 10, turn: 0, far: 26, speed: 1.4, at: 0 }, { x: 21, z: 40, turn: 0, far: 34, speed: 1.2, at: 20 }, { x: 3, z: -96, turn: 0, far: 40, speed: 1.5, at: 9 }, { x: 24, z: 72, turn: 0, far: 14, speed: 1.1, at: 4 }];
@@ -582,12 +585,35 @@ export class CarrierGroup extends THREE.Group {
     void renderer.compileAsync(this, camera, scene);
   }
 
-  show() {
+  /** `launching`: the jet on the catapult is the player's, and nobody is parked beside its run. */
+  show(launching = false) {
     if (!this.built) this.build();
     this.visible = true;
+    this.ready.visible = !launching;
+    PARKED.forEach((p, i) => place(this.jets, i, p.x, DECK_Y + (launching && p.z < -95 && p.x < 0 ? -500 : 2.3), p.z, p.turn));
+    this.jets.instanceMatrix.needsUpdate = true;
     const d = this.detail;
     this.jets.count = [7, 13, PARKED.length][d];
     for (const s of this.small) s.visible = d > 0;
+  }
+
+  /** Put the ship under a jet at (x, z) that's about to be launched toward -z. */
+  sail(x: number, z: number) {
+    this.show(true);
+    this.rotation.set(0, ANGLE, 0);
+    this.position.copy(this.ship.position).applyAxisAngle(UP, ANGLE).negate();
+    this.position.x += x - READY.x;
+    this.position.z += z - READY.z;
+    this.updateMatrixWorld(true);
+  }
+
+  /** Would this point be inside one of the ships? */
+  touches(p: THREE.Vector3) {
+    if (!this.visible || p.y > 70) return false;
+    const at = this.ship.worldToLocal(v.copy(p));
+    if (at.z > FORE && at.z < AFT && at.x > -along(PORT, at.z) && at.x < along(STAR, at.z) && at.y < DECK_Y + 2) return true;
+    if (Math.abs(at.x - IX) < 7 && Math.abs(at.z - IZ) < 20 && at.y < DECK_Y + 24) return true;
+    return this.ship.children.some((e) => e.userData.len && Math.abs(at.x - e.position.x) < e.userData.beam && Math.abs(at.z - e.position.z) < e.userData.len / 2 && at.y < 22);
   }
 
   update(dt: number) {

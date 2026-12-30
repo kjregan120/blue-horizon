@@ -275,6 +275,12 @@ export class Sound {
     this.burst(1.3, 2600, 'bandpass', 0.22, 6);
   }
   /** A jet streaking past. pan: -1 left .. 1 right. */
+  /** The catapult lets go: a thump, then steam rushing by. */
+  catapult() {
+    this.note(70, 34, 0.5, 0.9, 'sine');
+    this.burst(0.3, 500, 'lowpass', 0.8);
+    this.burst(2.4, 1800, 'bandpass', 0.35, 0.8);
+  }
   flyby(pan: number) {
     const ctx = this.ctx;
     if (!ctx) return;

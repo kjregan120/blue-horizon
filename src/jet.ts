@@ -261,21 +261,24 @@ export function plainJetShape(accent: string, { folded = false, gear = false } =
     const side = s > 0 ? 'right' : 'left';
     h.foil([[0, 2.2, 5.5, 0.17], [0.5, 2.75, 5.6, 0.16], [2.75, 5.15, 6.05, 0.06]], fin, body, flip, side);
     h.foil([[1.72, 3.96, 5.88, 0.106], [2.3, 4.55, 6.01, 0.09]], fin, accent, flip, side);
-    if (gear) {
-      h.sheet([[[1.05, -0.8], [1.35, -1.9]], [[1.2, -0.8], [1.5, -1.9]]].map((r) => r.map(([x, y]) => new THREE.Vector3(s * x, y, 2.2))), '#d9dcdf', { side: 'plain' });
-      h.sheet([[[1.05, -0.8], [1.35, -1.9]], [[1.2, -0.8], [1.5, -1.9]]].map((r) => r.map(([x, y]) => new THREE.Vector3(s * x, y, 2.2))), '#d9dcdf', { side: 'plain', flip: true });
-      wheel(h, s * 1.5, -1.9, 2.2, 0.4);
-    }
   }
-  if (gear) {
-    h.tube(0, -1.95, [[-5.75, 0.05], [-5.65, 0.05]], '#d9dcdf', false, 6);
-    const leg = [[-0.07, -0.5], [-0.07, -2]].map(([x, y]) => [new THREE.Vector3(x, y, -5.7), new THREE.Vector3(-x, y, -5.7)]);
-    h.sheet(leg, '#d9dcdf', { side: 'plain' });
-    h.sheet(leg, '#d9dcdf', { side: 'plain', flip: true });
-    wheel(h, 0.14, -2, -5.7, 0.3);
-    wheel(h, -0.14, -2, -5.7, 0.3);
-  }
+  if (gear) wheels(h);
   return h.build();
+}
+
+/** Legs and wheels, tyres at y = -2.3. */
+function wheels(h: Hull) {
+  for (const s of [1, -1]) {
+    h.sheet([[[1.05, -0.8], [1.35, -1.9]], [[1.2, -0.8], [1.5, -1.9]]].map((r) => r.map(([x, y]) => new THREE.Vector3(s * x, y, 2.2))), '#d9dcdf', { side: 'plain' });
+    h.sheet([[[1.05, -0.8], [1.35, -1.9]], [[1.2, -0.8], [1.5, -1.9]]].map((r) => r.map(([x, y]) => new THREE.Vector3(s * x, y, 2.2))), '#d9dcdf', { side: 'plain', flip: true });
+    wheel(h, s * 1.5, -1.9, 2.2, 0.4);
+  }
+  h.tube(0, -1.95, [[-5.75, 0.05], [-5.65, 0.05]], '#d9dcdf', false, 6);
+  const leg = [[-0.07, -0.5], [-0.07, -2]].map(([x, y]) => [new THREE.Vector3(x, y, -5.7), new THREE.Vector3(-x, y, -5.7)]);
+  h.sheet(leg, '#d9dcdf', { side: 'plain' });
+  h.sheet(leg, '#d9dcdf', { side: 'plain', flip: true });
+  wheel(h, 0.14, -2, -5.7, 0.3);
+  wheel(h, -0.14, -2, -5.7, 0.3);
 }
 
 function wheel(h: Hull, x: number, y: number, z: number, r: number) {
@@ -543,6 +546,8 @@ const SURROUNDINGS = /* glsl */ `
 
 export class HeroJet extends THREE.Group {
   private sea = { value: new THREE.Color() };
+  /** Its wheels: only down on deck. */
+  readonly gear: THREE.Mesh;
   /** Its paint, for the other jets of the squadron. */
   readonly paint: THREE.Texture;
 
@@ -561,6 +566,11 @@ export class HeroJet extends THREE.Group {
     part(shape({ body: '#8b96a2', wing: '#87929e', fin: accent }), skin);
     part(nozzle(), metal);
     part(cockpit(), inside);
+    const legs = new Hull();
+    wheels(legs);
+    this.gear = new THREE.Mesh(legs.build(), inside);
+    this.gear.visible = false;
+    this.add(this.gear);
     part(glass(), canopy);
     const glow = new THREE.Mesh(new THREE.CircleGeometry(0.6, 24), new THREE.MeshBasicMaterial({ color: '#ff9a4a', fog: false }));
     glow.position.z = 5.4;

@@ -232,6 +232,10 @@ export class Effects {
   }
 
   /** One puff of missile or flare smoke. */
+  /** A wisp of steam on deck. */
+  steam(pos: THREE.Vector3) {
+    this.trails.emit(pos, 1.5, 0.7, 5);
+  }
   trail(pos: THREE.Vector3, big = false) {
     this.trails.emit(pos, big ? 2.4 : 1.8, big ? 6 : 3.5, big ? 26 : 15);
   }

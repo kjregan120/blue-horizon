@@ -12,7 +12,8 @@ import { Hud, POPUP_LIFE, readSafeArea, type Popup } from './hud';
 import { Sound } from './audio';
 import { LockOn, Missiles, type Missile } from './missiles';
 import { Boss } from './boss';
-import { Approach, Refuel } from './ops';
+import { DECK_Y } from './carrier';
+import { Approach, Launch, Refuel } from './ops';
 import { HOLIDAY, LOADOUTS, MISSIONS, SILENT_NIGHT, holidaySeason, type Loadout, type Mission } from './missions';
 import { Santa } from './santa';
 import { Terrain } from './terrain';
@@ -30,7 +31,7 @@ import { CALL_SIGNS, COLORS, Wingmen, poseOf, type Wingman } from './wingmen';
 /** `watch`: in a squad with no jets left, or waiting to join in: riding along with a teammate. */
 type GameState = 'title' | 'squad' | 'loadout' | 'flight' | 'down' | 'watch' | 'over' | 'results' | 'paused';
 /** Where we are inside a mission while flying. */
-type Phase = 'leg' | 'tanker' | 'boss' | 'approach';
+type Phase = 'launch' | 'leg' | 'tanker' | 'boss' | 'approach';
 
 const MISSILE_DAMAGE = 40;
 const COLLISION_DAMAGE = 50;
@@ -86,6 +87,9 @@ const sound = new Sound();
 const boss = new Boss(scene, fx);
 const refuel = new Refuel(scene);
 const approach = new Approach(scene);
+const launch = new Launch();
+/** `?launch=off` starts missions in the air, to compare. */
+const noLaunch = new URLSearchParams(location.search).get('launch') === 'off';
 const terrain = new Terrain(scene);
 world.coast = terrain.shore;
 world.land = terrain.group;
@@ -490,7 +494,7 @@ function setStage(place?: BossPlace) {
   if (phase === 'leg' || phase === 'boss') {
     for (const c of crew.values()) if (c.status === 'wait') c.status = 'fly';
   }
-  stage = { t: 'stage', n: ++stageNo, phase, leg, at: player.pos.toArray().map(Math.round), h: player.heading, boss: place };
+  stage = { t: 'stage', n: ++stageNo, phase: phase === 'launch' ? 'leg' : phase, leg, at: player.pos.toArray().map(Math.round), h: player.heading, boss: place };
   net.send(stage);
 }
 
@@ -933,6 +937,8 @@ function showLoadout(fresh: boolean) {
   state = 'loadout';
   sound.play(special ? 'carol' : 'title');
   showOverlay(loadoutEl);
+  // Get the ship ready while the player reads: the mission begins on its deck.
+  if (!special && !noLaunch) setTimeout(() => state === 'loadout' && approach.carrier.prepare(renderer, camera, scene), 300);
 }
 
 function pickMission(index: number) {
@@ -993,6 +999,11 @@ function startMission(pick: Loadout) {
   sound.play(mission.music);
   ordersT = special ? 5.5 : 0; // these say it better than a message
   flash(special ? '' : `MISSION ${missionIndex + 1} · ${mission.name}`, 2.6);
+  if (!net.active && !special && !noLaunch) {
+    phase = 'launch';
+    launch.begin(player, approach.carrier);
+    terrain.update(player.pos, Infinity);
+  }
   for (const o of [titleEl, lobby.root, loadoutEl, overEl, resultsEl]) o.hidden = true;
   syncMouse(); // while the click that started this still counts
 }
@@ -1220,6 +1231,7 @@ function updateLeg(dt: number) {
 
 function startRefuel() {
   clearCombat();
+  approach.end(); // the ship you left from
   phase = 'tanker';
   topped = false;
   sound.play('calm');
@@ -1429,6 +1441,26 @@ function startApproach() {
   terrain.update(player.pos, Infinity);
   flash('LAND ON THE CARRIER', 3);
   if (first) setStage();
+}
+
+let steamT = 0;
+/** On the catapult and off the bow; then the mission begins. */
+function updateLaunch(dt: number) {
+  const changed = launch.update(dt, input.fire || input.boost, input, player);
+  // Steam leaks from the track, and streams off it behind the jet.
+  steamT -= launch.stage === 'run' ? player.speed * dt : dt * 14;
+  if (steamT <= 0 && launch.stage !== 'climb') {
+    steamT = 4;
+    const side = Math.sin(time * 37);
+    fx.steam(drogue.copy(player.pos).add(toBandit.set(side * 1.3, DECK_Y + 0.5 - player.pos.y, launch.stage === 'run' ? 3 + side : 4 - 9 * Math.abs(Math.sin(time * 5)))));
+  }
+  if (launch.stage === 'run') shake = Math.max(shake, 0.5);
+  if (!changed) return;
+  if (launch.stage === 'run') {
+    sound.catapult();
+    shake = 1;
+    buzzPhone(200);
+  } else if (launch.stage === 'done') phase = 'leg';
 }
 
 function updateApproach(dt: number) {
@@ -2123,7 +2155,9 @@ function step(now: number) {
     const flying = state === 'flight';
     const combat = phase === 'leg' || phase === 'boss';
 
-    if (phase === 'tanker') {
+    if (phase === 'launch') {
+      if (flying) updateLaunch(dt);
+    } else if (phase === 'tanker') {
       if (flying) updateRefuel(dt);
     } else if (phase === 'approach') {
       if (flying) updateApproach(dt);
@@ -2201,7 +2235,7 @@ function step(now: number) {
 
       // Flying into land, sea or the target itself destroys the jet, shield or not.
       // (Not while the screen is fading to the next scene.)
-      if (fadeDir <= 0 && state === 'flight' && (player.struck || boss.touches(player.pos))) die('CRASHED', true);
+      if (fadeDir <= 0 && state === 'flight' && (player.struck || boss.touches(player.pos) || approach.carrier.touches(player.pos))) die('CRASHED', true);
 
       // Bandits streaking past, then mid-air collisions.
       flybyCool = Math.max(0, flybyCool - dt);
@@ -2337,11 +2371,13 @@ function step(now: number) {
   let viewRoll = player.roll * (1 - unlean) + (calmMotion ? 0 : player.spin + (player.inverted ? Math.PI : 0));
   if (unlean > 0.001) camera.rotateZ(-player.roll * unlean);
   // Outside view: in a fight, and to see your own jet go down. Refuelling and landing need the cockpit.
-  outside = settings.view === 'chase' ? combatHud || (state === 'down' && !crashed && outside) : false;
+  const launching = state === 'flight' && phase === 'launch';
+  outside = settings.view === 'chase' ? combatHud || launching || (state === 'down' && !crashed && outside) : false;
   if (outside && state === 'flight') {
     chase.place(camera, player, dt, calmMotion ? 0 : rush, groundAt, calmMotion);
     viewRoll = chase.roll;
     showJet.position.copy(player.pos);
+    if (launching) showJet.position.y -= 0.7 * launch.gear; // down on its wheels
     showJet.quaternion.copy(player.quat);
     burner.scale.setScalar((player.boosting ? 3.8 : 2.4) + Math.random() * 0.5);
     if (Math.abs(player.roll) > 0.6 || player.move) fx.wingtips(player.pos, player.right, player.fwd, player.speed * dt, 0.5, 0.7);
@@ -2360,6 +2396,10 @@ function step(now: number) {
     camera.position.y += 7 + Math.sin(time * 0.13) * 4;
     camera.position.y = Math.max(camera.position.y, groundAt(camera.position.x, camera.position.z) + 15);
     camera.lookAt(player.pos.x, player.pos.y - 1, player.pos.z);
+  }
+  if (hero) {
+    hero.gear.visible = launching && launch.gear > 0;
+    hero.gear.scale.y = Math.max(0.01, launch.gear);
   }
   fx.placeMuzzle(player.pos, player.right, player.up, player.fwd, dt);
   rush += ((state === 'flight' && player.boosting ? 1 : 0) - rush) * Math.min(1, dt * 4);
@@ -2422,6 +2462,8 @@ function step(now: number) {
     camera.rotateX(Math.sin(time * 71) * 0.004 * brush);
     camera.rotateZ(Math.sin(time * 53) * 0.006 * brush);
   }
+  // The ships you left behind are out of sight a few miles on.
+  if (phase === 'leg' && approach.carrier.visible && approach.carrier.position.distanceToSquared(player.pos) > 6500 * 6500) approach.end();
   approach.carrier.update(dt);
   hero?.over(world.mood.deep);
   world.update(time, camera, menu ? 0 : -viewRoll, dt, velocity.copy(player.fwd).multiplyScalar(player.speed));
@@ -2452,6 +2494,8 @@ function step(now: number) {
       hint: benched ? `YOU JOIN THE NEXT ${phase === 'approach' ? 'MISSION' : 'FIGHT'}` : wingmen.list.filter((t) => t.flying).length > 1 ? 'TAP OR ◀ ▶ FOR THE NEXT PILOT' : 'OUT OF JETS',
     });
   } else if (state === 'down') {
+    hud.drawMessage(message, messageAlpha);
+  } else if (launching) {
     hud.drawMessage(message, messageAlpha);
   } else if (state === 'flight' && phase === 'tanker') {
     hud.drawRefuel({ camera, refuel, drogue: refuel.drogueWorld(drogue), fuel: me.fuel, score, message, messageAlpha });
@@ -2563,7 +2607,7 @@ requestAnimationFrame(frame);
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__bh = {
-    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, input, terrain, trees, showJet, chase, sound, camera, renderer, world,
+    santa, net, wingmen, lobby, me, player, enemies, missiles, lock, fx, boss, refuel, approach, launch, input, terrain, trees, showJet, chase, sound, camera, renderer, world,
     settings, get: () => ({ state, runId, phase, missionIndex, unlocked, score, wave, leg, legWave, armor: me.armor, fuel: me.fuel, lives: me.lives, missilesLeft: me.missiles, flaresLeft: me.flares, shield: me.shield, kills: me.kills, refueled, bossSunk, fade, quality, rush, glare, popups: popups.length }),
     setArmor: (a: number) => (me.armor = a),
     setFuel: (f: number) => (me.fuel = f),

@@ -129,6 +129,71 @@ export class Refuel {
   }
 }
 
+// ---------------------------------------------------------------- catapult launch
+
+const HOLD = 2.8; // seconds at full power before it goes
+const TRACK = 92; // metres of deck
+const SHOVE = 33; // metres a second, every second
+const CLIMB_SPEED = 210;
+const CLIMB = 3.4; // seconds of climbing away before you have it
+
+/** Thrown off the bow at the start of a mission. Flown for you; a few seconds in all. */
+export class Launch {
+  stage: 'hold' | 'run' | 'climb' | 'done' = 'done';
+  /** 1 while the wheels are down, falling to 0 as they fold away. */
+  gear = 0;
+  private t = 0;
+  private z = 0;
+  private from = 0;
+  private y = 0;
+  private x = 0;
+  private speed = 0;
+  private pitch = 0;
+
+  begin(player: Player, carrier: CarrierGroup) {
+    this.stage = 'hold';
+    this.t = this.speed = this.pitch = 0;
+    this.gear = 1;
+    this.x = player.pos.x;
+    this.y = DECK_Y + 3;
+    this.z = this.from = player.pos.z + 216;
+    carrier.sail(this.x, this.z);
+    this.place(player);
+  }
+
+  /** `go`: fire or boost, for a pilot who won't wait. */
+  update(dt: number, go: boolean, input: Stick, player: Player) {
+    this.t += dt;
+    const was = this.stage;
+    const next = (stage: Launch['stage']) => {
+      this.stage = stage;
+      this.t = 0;
+    };
+    if (this.stage === 'hold') {
+      if (this.t > HOLD || (go && this.t > 0.6)) next('run');
+    } else if (this.stage === 'run') {
+      this.speed += SHOVE * dt;
+      if (this.from - this.z > TRACK) next('climb');
+    } else if (this.stage === 'climb') {
+      this.speed += (CLIMB_SPEED - this.speed) * Math.min(1, dt * 0.6);
+      // A small dip off the bow, then up.
+      this.pitch += (0.32 - this.pitch) * Math.min(1, dt * 1.1);
+      this.y += (Math.sin(this.pitch) * this.speed - 5 * Math.exp(-this.t * 2.5)) * dt;
+      this.gear = THREE.MathUtils.clamp(1.7 - this.t, 0, 1);
+      const steering = Math.abs(input.x) > 0.3 || input.y > 0.3; // (pushing down can wait)
+      if (this.t > CLIMB || (this.t > 1.8 && steering)) next('done');
+    }
+    this.z -= this.speed * Math.cos(this.pitch) * dt;
+    this.place(player);
+    player.boosting = this.stage === 'hold' || this.stage === 'run' || (this.stage === 'climb' && this.t < 1.5);
+    return this.stage !== was;
+  }
+
+  private place(player: Player) {
+    player.setPose(tmp.set(this.x, this.y, this.z), 0, this.pitch, 0, this.speed);
+  }
+}
+
 // ---------------------------------------------------------------- carrier approach
 
 export type Outcome = 'flying' | 'trap' | 'bolter' | 'crash';
