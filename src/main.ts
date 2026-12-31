@@ -2129,7 +2129,8 @@ function step(now: number) {
   // a reason to lower the picture for the rest of the session.
   if (mirrorOpen <= 0) watchFrameRate(realDt);
 
-  input.update(dt, state !== 'flight' || idle() || player.move === 'loop' ? 'off' : phase === 'leg' || phase === 'boss' ? 'aim' : 'stick', player);
+  // (In a loop the mouse is a joystick: there's no pointing at things over the top.)
+  input.update(dt, state !== 'flight' || idle() ? 'off' : player.move !== 'loop' && (phase === 'leg' || phase === 'boss') ? 'aim' : 'stick', player);
   const wantMissile = input.takeMissile();
   const wantFlare = input.takeFlare();
   const wantTrick = input.takeTrick();

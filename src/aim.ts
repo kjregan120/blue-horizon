@@ -160,7 +160,7 @@ export class MouseAim {
     if (use === 'off') return this.reset();
 
     if (use === 'stick') {
-      // Refuelling and landing: a gentle joystick that drifts back to the centre.
+      // Refuelling, landing and loops: a gentle joystick that drifts back to the centre.
       this.fresh = true; // the circle starts again from the nose afterwards
       const s = settings.mouseSpeed / 5 / STICK_PX;
       const ease = Math.exp(-dt * 1.6);
