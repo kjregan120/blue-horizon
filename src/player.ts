@@ -13,7 +13,12 @@ const ROLL_SLIDE = 38; // metres a second sideways, at its fastest
 const LOOP_RATE = 1.8; // radians/s round a loop...
 const LOOP_RADIUS = 140; // ...unless that makes it wider than this
 const REST = 2; // seconds between moves
-const PULL_OVER = 1.6; // seconds of holding the nose up before it goes on into a loop
+const LOOP_ROLL = 2.4; // radians/s at full stick, part way round one
+const PULL_OVER = 1.25; // seconds of holding the nose up before it goes on into a loop
+
+const turn = new THREE.Quaternion();
+/** The same angle, the short way round. */
+const nearest = (a: number) => THREE.MathUtils.euclideanModulo(a + Math.PI, Math.PI * 2) - Math.PI;
 
 export type Trick = 'left' | 'right' | 'loop';
 /** Why a move didn't start. */
@@ -31,8 +36,9 @@ export interface Jet {
 
 /**
  * Arcade flight: the stick banks and pitches the jet, bank turns it, and it levels
- * itself gently when you let go. It never flips upside down by steering, which keeps
- * touch play easy; barrel rolls and loops are set moves, flown for you (`trick`).
+ * itself gently when you let go. Ordinary steering never flips it upside down, which
+ * keeps touch play easy. Hold the nose up long enough and it goes on over the top: a
+ * loop, flown by the pilot all the way round (`flyLoop`). Barrel rolls are set moves.
  */
 export class Player {
   pos = new THREE.Vector3(0, 650, 0);
@@ -53,10 +59,16 @@ export class Player {
   /** Barrel rolls begun so far: each gives a missile one chance to be fooled. */
   rolls = 0;
   private moveT = 0;
-  private from = 0; // pitch (loop) as the move began
+  private tame = 0; // 1 as a loop ends, soon 0: no snapping of the wings meanwhile
+  private over = false; // has been upside down in this loop
+  private noseRate = 0; // radians/s, as the loop is being flown
+  private twistRate = 0;
+  // The view for whoever asked for less motion: which way it looks, and how much it's in charge.
+  private calmYaw = 0;
+  private calmNose = 0;
+  private calmMix = 0;
   private pulled = 0; // seconds the stick has been held right back
   private rest = 0;
-  private righting = 0; // spin left to take out after a broken-off loop
   /** Automatic pull-up near the ground, radians/s (0 = none). */
   pullUp = 1.5;
   /** Height of the ground (land or sea) under a point; set by the game. */
@@ -77,7 +89,7 @@ export class Player {
   /** Drop any move at once: a new life or a new scene. */
   steady() {
     this.move = null;
-    this.spin = this.moveT = this.rest = this.righting = this.pulled = 0;
+    this.spin = this.moveT = this.rest = this.pulled = this.calmMix = this.tame = 0;
   }
 
   /** In a barrel roll. */
@@ -85,16 +97,29 @@ export class Player {
     return this.move === 'left' || this.move === 'right';
   }
 
-  /** Upside down, part way round a loop. */
-  get inverted() {
-    return Math.cos(this.pitch) < 0;
+  /** The way to look for a view that mustn't tumble: level through a loop, with a hint of the nose. `lean`: how much of the bank it shares. */
+  calmView(out: THREE.Quaternion, lean = 1) {
+    out.setFromEuler(this.euler.set(this.pitch, this.heading, this.roll * lean));
+    if (this.calmMix > 0) out.slerp(turn.setFromEuler(this.euler.set(this.calmNose, this.calmYaw, 0)), this.calmMix);
+    return out;
   }
 
-  /** Pitch and spin for a view that mustn't tumble: only a hint of the move. */
-  get calmPitch() {
-    if (this.move !== 'loop') return this.pitch;
-    const left = 1 - (this.pitch - this.from) / (Math.PI * 2 - this.from);
-    return this.from * left + 0.3 * (Math.sin(this.pitch) - Math.sin(this.from) * left);
+  private easeCalm(dt: number) {
+    if (this.move !== 'loop') {
+      // Come round to the new course first, then hand the view back.
+      if (Math.abs(nearest(this.heading - this.calmYaw)) < 0.3) this.calmMix = Math.max(0, this.calmMix - dt * 1.5);
+      if (!this.calmMix) return;
+    } else {
+      if (!this.calmMix) {
+        this.calmYaw = this.heading;
+        this.calmNose = this.pitch;
+      }
+      this.calmMix = Math.min(1, this.calmMix + dt * 4);
+    }
+    const ease = 1 - Math.exp(-dt * 3);
+    this.calmNose += (0.3 * this.fwd.y - this.calmNose) * ease;
+    // Upside down, "ahead" is behind: wait and see which way it comes out.
+    if (this.up.y > 0) this.calmYaw += THREE.MathUtils.clamp(nearest(this.heading - this.calmYaw) * ease, -1.8 * dt, 1.8 * dt);
   }
 
   /** The nose has been held up long enough, wings near level, to carry on over the top. */
@@ -104,7 +129,7 @@ export class Player {
 
   /** Begin a barrel roll or a loop. Returns why not, if it can't. */
   trick(t: Trick): Refusal | null {
-    if (this.move || this.rest > 0 || this.righting) return 'busy';
+    if (this.move || this.rest > 0) return 'busy';
     const over = (d: number) => this.pos.y - this.ground(this.pos.x - Math.sin(this.heading) * d, this.pos.z - Math.cos(this.heading) * d);
     if (t === 'loop') {
       // Room at the bottom, where it comes out level a little further on, and at the top.
@@ -112,14 +137,19 @@ export class Player {
       const dip = radius * (1 - Math.cos(this.pitch));
       const no = Math.min(over(0), over(150), over(300), over(450)) < dip + 70 ? 'low' : this.pos.y + radius * (1 + Math.cos(this.pitch)) > CEILING + 100 ? 'high' : null;
       if (no) {
-        this.pulled = -Infinity; // don't ask again until the stick is let go
+        this.pulled = PULL_OVER - 1; // still holding a second from now? Ask again
         return no;
       }
     } else if (over(0) < 30) return 'low';
     this.move = t;
     if (t !== 'loop') this.rolls++;
     this.moveT = 0;
-    this.from = this.pitch;
+    if (t === 'loop') {
+      this.over = false;
+      this.noseRate = PITCH_RATE;
+      this.twistRate = 0;
+      this.updateBasis();
+    }
     return null;
   }
 
@@ -127,37 +157,67 @@ export class Player {
     return Math.max(LOOP_RATE, this.speed / LOOP_RADIUS);
   }
 
-  /** A hit breaks off a loop: roll upright from wherever it had got to. */
-  breakOff() {
-    if (this.move !== 'loop') return;
-    this.pitch = THREE.MathUtils.euclideanModulo(this.pitch + Math.PI, Math.PI * 2) - Math.PI;
-    if (this.inverted) {
-      // The same attitude, said the other way round: facing back, and on its back.
-      this.pitch = Math.sign(this.pitch) * Math.PI - this.pitch;
-      this.heading += Math.PI;
-      this.spin = this.righting = Math.PI;
-    }
-    this.move = null;
-    this.rest = REST;
-  }
-
-  private flyLoop(dt: number) {
+  /**
+   * Over the top, with the pilot flying. The stick does what it always does, only from
+   * the cockpit's point of view: up and down move the nose, left and right roll the
+   * jet. Let go and it rolls upright and levels off. It ends once the jet is flying
+   * the right way up again, all the way round or wherever the pilot takes it out.
+   */
+  private flyLoop(dt: number, input: { x: number; y: number; boost: boolean }) {
     this.moveT += dt;
-    // Ease in, so the nose comes up rather than snapping.
-    const rate = this.loopRate * Math.min(1, 0.25 + this.moveT * 2.5);
-    this.pitch += rate * dt;
-    this.roll *= Math.exp(-dt * 7);
-    // Slower over the top, and it costs some speed.
-    this.speed += (CRUISE * (0.86 - 0.16 * Math.sin(Math.min(Math.PI, this.pitch / 2))) - this.speed) * Math.min(1, dt * 0.9);
-    this.boosting = this.lowAlt = false;
-    this.pulling = this.breaking = true;
-    if (this.pitch >= Math.PI * 2) {
-      this.pitch -= Math.PI * 2; // out level, whatever climb it began from
+    const { x, y } = input;
+    const way = this.up.y < 0 ? -1 : 1;
+    const climb = Math.asin(THREE.MathUtils.clamp(this.fwd.y, -1, 1));
+    const most = THREE.MathUtils.lerp(PITCH_RATE, this.loopRate, Math.min(1, this.moveT * 2));
+    const steering = Math.abs(x) > 0.05;
+    const holding = Math.abs(y) > 0.05;
+    // How far the wings are from upright, either way round.
+    const tilt = Math.atan2(this.right.y, this.up.y);
+    const upright = -THREE.MathUtils.clamp(tilt * 2.5, -3, 3) * Math.max(0.35, Math.cos(climb));
+    let nose = holding ? y * (y > 0 ? most : PITCH_RATE) : THREE.MathUtils.clamp(-climb * (climb < 0 ? 1.8 : 0.8), -1.3, 1.3) * way;
+    // Hands off sideways: keep the loop straight while pulling, else come upright.
+    let twist = steering ? -x * LOOP_ROLL : holding ? -this.right.y * way * 0.8 : upright;
+
+    // The ground: warn, then help, as in ordinary flight.
+    const p = this.pos;
+    const flat = this.speed * 0.6;
+    const land = Math.max(this.ground(p.x, p.z), this.ground(p.x + this.fwd.x * flat, p.z + this.fwd.z * flat), this.ground(p.x + this.fwd.x * flat * 2, p.z + this.fwd.z * flat * 2));
+    // (What pulling through from here would use up.)
+    const drop = (this.speed / this.loopRate) * (1 - way * Math.cos(climb));
+    const spare = p.y - land - (climb < 0 ? drop : 0);
+    this.lowAlt = climb < 0 && spare < 40;
+    if (climb < 0 && spare < 20 && this.pullUp > 0) {
+      if (way > 0 || climb < -0.8) nose = this.loopRate;
+      else {
+        nose = -PITCH_RATE;
+        twist = upright;
+      }
+    }
+
+    // Stick to jet, with a little give.
+    const give = 1 - Math.exp(-dt * 9);
+    this.noseRate += (nose - this.noseRate) * give;
+    this.twistRate += (twist - this.twistRate) * give;
+    this.quat.multiply(turn.setFromEuler(this.euler.set(this.noseRate * dt, 0, this.twistRate * dt))).normalize();
+    this.euler.setFromQuaternion(this.quat);
+    this.pitch = this.euler.x;
+    this.heading += nearest(this.euler.y - this.heading);
+    this.roll = this.euler.z;
+
+    this.boosting = input.boost;
+    this.pulling = y > 0.4;
+    this.breaking = y > 0.25 || steering;
+    // Slower going up and over, and pulling costs some speed.
+    const target = (input.boost ? BOOST : CRUISE) * (1 - 0.14 * Math.max(0, y)) - this.fwd.y * 40;
+    this.speed += (target - this.speed) * Math.min(1, dt * 0.9);
+    this.advance(dt);
+
+    if (this.up.y < 0) this.over = true;
+    else if (this.up.y > 0.05 && Math.abs(this.pitch) < 1.35 && Math.abs(this.roll) < 1.3 && (y < 0.3 ? holding || this.pitch > -0.5 : this.over ? this.pitch >= 0 : this.pitch < 0.8)) {
+      this.tame = 1;
       this.pulled = 0;
       this.move = null;
-      this.rest = REST;
     }
-    this.advance(dt);
   }
 
   private flyRoll(dt: number) {
@@ -182,13 +242,19 @@ export class Player {
     if (input.y > 0.8 && !input.aiming) this.pulled += dt;
     else this.pulled = 0;
     this.rest = Math.max(0, this.rest - dt);
-    if (this.righting) this.spin = this.righting = Math.max(0, this.righting - dt * 5);
-    if (this.move === 'loop') return this.flyLoop(dt);
+    this.easeCalm(dt);
+    if (this.move === 'loop') return this.flyLoop(dt, input);
     const rolling = this.move !== null;
     if (rolling) this.flyRoll(dt);
     // A roll holds its course: the taps that began it don't turn the jet.
     const targetRoll = rolling ? 0 : -input.x * MAX_ROLL;
-    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 4.5);
+    let lean = (targetRoll - this.roll) * Math.min(1, dt * 4.5);
+    if (this.tame > 0) {
+      const most = (3 + (1 - this.tame) * 7) * dt;
+      lean = THREE.MathUtils.clamp(lean, -most, most);
+      this.tame -= dt / 0.8;
+    }
+    this.roll += lean;
 
     // Pulling back while banked mostly tightens the turn instead of climbing.
     const bankAmt = Math.abs(Math.sin(this.roll));
@@ -215,7 +281,7 @@ export class Player {
     this.lowAlt = clear < 50 + pullOut + sink || (p.y - gFar < 140 && gFar > gNow + 20);
     if (clear < 45 + pullOut * 1.3 + sink * 0.3 && this.pitch < 0.35) this.pitch += this.pullUp * dt;
     if (this.pos.y > CEILING) this.pitch = Math.min(this.pitch, -0.05);
-    // (Steeper than it may be only after a broken-off loop: ease back.)
+    // (Steeper than it may be only just out of a loop: ease back.)
     const steepest = Math.max(MAX_PITCH, Math.abs(this.pitch) - 2 * dt);
     this.pitch = THREE.MathUtils.clamp(this.pitch, -steepest, steepest);
 
